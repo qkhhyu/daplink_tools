@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "connection": {
+    "probe_id": "",
+    "target": "nrf54l",
+    "frequency": 1000000,
+    "connect_mode": "attach",
+    "reset_type": "default",
+    "pack": ""
+  },
+  "program": {
+    "path": "",
+    "base_address": "0x00000000",
+    "preserve": true,
+    "reset_before": true,
+    "run_after": true
+  },
+  "memory": {
+    "address": "0x00000000",
+    "length": "0x100"
+  },
+  "erase": {
+    "address": "0x00000000",
+    "length": "0x1000"
+  }
+}
