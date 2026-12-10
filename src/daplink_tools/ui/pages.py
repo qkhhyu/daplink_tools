@@ -187,7 +187,7 @@ class ProgramPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
-        layout.addWidget(description("支持 HEX、BIN、ELF。可将固件拖入窗口；预览确认后才开始写入。"))
+        layout.addWidget(description("支持 HEX、BIN、ELF。可拖入固件，独立预览镜像，或直接烧录并校验。"))
         box = QGroupBox("固件镜像")
         form = QFormLayout(box)
         file_row = QHBoxLayout()
@@ -212,8 +212,10 @@ class ProgramPage(QWidget):
         form.addRow(self.run_after)
         layout.addWidget(box)
         row = QHBoxLayout()
-        self.inspect = button("解析镜像", lambda: self._request("inspect"))
-        self.program = button("预览并烧录", lambda: self._request("prepare"), primary=True)
+        self.inspect = button("预览镜像", lambda: self._request("inspect"))
+        self.inspect.setToolTip("仅解析文件并显示地址和 SHA256，不写入目标")
+        self.program = button("烧录并校验", lambda: self._request("prepare"), primary=True)
+        self.program.setToolTip("检查文件与目标地址后立即烧录，无需再次确认")
         self.verify = button("仅校验", lambda: self._request("verify"))
         for item in [self.inspect, self.program, self.verify]:
             row.addWidget(item)
@@ -231,7 +233,9 @@ class ProgramPage(QWidget):
 
     def set_path(self, path: str):
         self.path.setText(path)
-        self.summary.setPlainText(f"已选择：{Path(path).name}\n点击“解析镜像”查看地址及 SHA256。")
+        self.summary.setPlainText(
+            f"已选择：{Path(path).name}\n可点击“预览镜像”查看详情，或直接“烧录并校验”。"
+        )
 
     def params(self) -> dict:
         path = self.path.text().strip()

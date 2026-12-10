@@ -106,7 +106,7 @@ class MainWindow(QMainWindow):
         self.navigation.addItems(["固件下载", "内存读写", "擦除工具", "设备与控制"])
         self.navigation.setCurrentRow(0)
         nav_layout.addWidget(self.navigation)
-        nav_layout.addWidget(description("操作前预览范围\n写入后读回校验"))
+        nav_layout.addWidget(description("烧录一键完成\n写入后读回校验"))
         self.restart = button("重启后端", self.client.start)
         nav_layout.addWidget(self.restart)
         body.addWidget(navigation_column)
@@ -293,9 +293,12 @@ class MainWindow(QMainWindow):
         elif command == "inspect":
             self.program.show_summary(data)
         elif command == "prepare":
-            if "segments" in data and data["kind"] == "program":
+            if data["kind"] == "program":
                 self.program.show_summary(data)
-            self._confirm_plan(data)
+                self._append_log("INFO", f"固件检查通过：{data['name']}，{data['size']:,} 字节，开始烧录")
+                self.request("execute", {"token": data["token"]})
+            else:
+                self._confirm_plan(data)
         elif command == "read":
             raw = base64.b64decode(data["data"], validate=True)
             self.memory.model.set_data(data["address"], raw)

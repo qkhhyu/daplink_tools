@@ -63,7 +63,8 @@ def test_full_ui_program_read_export_and_erase(qtbot, window, tmp_path, monkeypa
         lambda: "逐字节读回校验通过" in window.log_view.toPlainText() and not window.client.busy,
         timeout=10000,
     )
-    assert plans[0]["segments"] == [{"address": 0, "length": 64}]
+    assert not plans  # A normal programming action must never open a confirmation dialog.
+    assert "0x00000000 — 0x0000003F" in window.program.summary.toPlainText()
     assert "RUNNING" in window.status.text()
     window.navigation.setCurrentRow(1)
     window.memory.length.setText("64")
@@ -82,10 +83,45 @@ def test_full_ui_program_read_export_and_erase(qtbot, window, tmp_path, monkeypa
         lambda: "擦除完成" in window.log_view.toPlainText() and not window.client.busy, timeout=10000
     )
     assert plans[-1]["erase_ranges"] == [{"address": 0, "length": 4096}]
+    assert len(plans) == 1 and plans[0]["kind"] == "erase_range"
     window.navigation.setCurrentRow(1)
     qtbot.mouseClick(window.memory.read, Qt.MouseButton.LeftButton)
     qtbot.waitUntil(lambda: window.memory.model.raw == b"\xff" * 64 and not window.client.busy, timeout=10000)
     assert not errors
+
+
+def test_firmware_preview_does_not_program(qtbot, window, tmp_path, monkeypatch):
+    monkeypatch.setattr(window, "confirm_plan", lambda plan: pytest.fail("镜像预览不应弹出执行确认"))
+    connect(qtbot, window)
+    path = tmp_path / "preview.bin"
+    path.write_bytes(b"\x01\x02\x03\x04")
+    window.program.set_path(str(path))
+    qtbot.mouseClick(window.program.inspect, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(
+        lambda: "SHA256：" in window.program.summary.toPlainText() and not window.client.busy,
+        timeout=10000,
+    )
+    assert "开始任务：execute" not in window.log_view.toPlainText()
+    window.navigation.setCurrentRow(1)
+    window.memory.length.setText("4")
+    qtbot.mouseClick(window.memory.read, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: len(window.memory.model.raw) == 4 and not window.client.busy, timeout=10000)
+    assert window.memory.model.raw == b"\xff" * 4
+
+
+def test_invalid_firmware_address_prevents_one_click_program(qtbot, window, tmp_path, monkeypatch):
+    errors = []
+    monkeypatch.setattr(window, "_show_error", lambda message, **kwargs: errors.append(message))
+    monkeypatch.setattr(window, "confirm_plan", lambda plan: pytest.fail("烧录不应弹出执行确认"))
+    connect(qtbot, window)
+    path = tmp_path / "invalid-address.bin"
+    path.write_bytes(b"\x01\x02\x03\x04")
+    window.program.set_path(str(path))
+    window.program.base.setText("0x40000000")
+    qtbot.mouseClick(window.program.program, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: bool(errors) and not window.client.busy, timeout=10000)
+    assert "0x40000000" in errors[0]
+    assert "开始任务：execute" not in window.log_view.toPlainText()
 
 
 def test_declining_preview_does_not_write(qtbot, window, monkeypatch):
