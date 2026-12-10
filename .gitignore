@@ -1,0 +1,34 @@
+# Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Build outputs
+/build/
+/dist/
+
+# Local hardware data, firmware, logs and tool installations
+/firmware/
+/logs/
+/captures/
+/backups/
+/tools/
+/merged.hex
+/settings.local.json
+/profiles/*.local.json
+.env
+.env.*
+!.env.example
+
+# Editor and OS files
+.idea/
+.vs/
+*.user
+*.suo
+Thumbs.db
+Desktop.ini

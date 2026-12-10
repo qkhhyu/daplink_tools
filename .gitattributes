@@ -1,0 +1,9 @@
+* text=auto
+*.bat text eol=crlf
+*.py text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.toml text eol=lf
+*.hex -text
+*.bin binary
+*.elf binary
