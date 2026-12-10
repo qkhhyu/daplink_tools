@@ -158,6 +158,9 @@ class PyOcdBackend:
             flash = region.flash
             buffers = list(flash.page_buffers)
             if len(buffers) < 2:
+                # pyOCD caches this flag in Flash.__init__; changing page_buffers
+                # alone does not update the builder's programming strategy.
+                flash.double_buffer_supported = False
                 continue
             size = region.page_size
             if any(abs(b - a) < size for i, a in enumerate(buffers) for b in buffers[i + 1 :]):
@@ -168,6 +171,7 @@ class PyOcdBackend:
                 if ram is None or not ram.is_ram or first + size > ram.end + 1 or first < workspace_end:
                     raise ToolError("nRF54L 页缓冲区无法安全容纳完整页，已阻止烧录")
                 flash.page_buffers = [first]
+                flash.double_buffer_supported = False
                 ctx.log("nRF54L 兼容处理：检测到重叠双页缓冲，改用单缓冲烧录")
 
     def program(self, segments: tuple[Segment, ...], preserve: bool, ctx: OperationContext) -> None:
