@@ -207,3 +207,53 @@ def test_worker_crash_clears_connection_and_can_restart(qtbot, window):
     qtbot.waitUntil(lambda: window.client.ready and not window.client.busy, timeout=10000)
     connect(qtbot, window)
     assert window.connected
+
+
+def test_connection_settings_and_log_can_expand_without_changing_configuration(qtbot, window):
+    assert window.connection.advanced.isHidden()
+    assert window.log_view.isHidden()
+    config = window.connection.raw_config()
+    qtbot.mouseClick(window.connection.advanced_toggle, Qt.MouseButton.LeftButton)
+    assert not window.connection.advanced.isHidden()
+    assert window.connection.raw_config() == config
+    qtbot.mouseClick(window.connection.advanced_toggle, Qt.MouseButton.LeftButton)
+    assert window.connection.advanced.isHidden()
+    qtbot.mouseClick(window.log_toggle, Qt.MouseButton.LeftButton)
+    assert not window.log_view.isHidden()
+    qtbot.mouseClick(window.log_toggle, Qt.MouseButton.LeftButton)
+    assert window.log_view.isHidden()
+    window._append_log("ERROR", "故障时应展开日志")
+    assert not window.log_view.isHidden() and window.log_toggle.isChecked()
+
+
+def test_firmware_path_and_bin_address_update_the_preview_state(qtbot, window, tmp_path):
+    path = tmp_path / "firmware.bin"
+    path.write_bytes(b"1234")
+    window.program.set_path(str(path))
+    assert window.program.file_title.text() == "firmware.bin"
+    assert not window.program.bin_options.isHidden()
+    qtbot.mouseClick(window.program.inspect, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(
+        lambda: window.program.preview_stack.currentIndex() == 1 and not window.client.busy, timeout=10000
+    )
+    window.program.base.setText("0x1000")
+    assert window.program.preview_stack.currentIndex() == 0
+    assert not window.program.summary.toPlainText()
+    window.program.set_path(str(tmp_path / "firmware.hex"))
+    assert window.program.bin_options.isHidden()
+
+
+def test_program_action_stays_visible_in_small_window_with_expanded_log(qtbot, window, tmp_path):
+    window.resize(1040, 740)
+    window.program.set_path(str(tmp_path / "application.bin"))
+    window.log_toggle.setChecked(True)
+    window._toggle_log()
+    qtbot.waitUntil(lambda: window.log_view.isVisible())
+    area = window.centralWidget()
+    action_position = window.program.program.mapTo(area, window.program.program.rect().center())
+    assert area.rect().contains(action_position)
+    assert window.program.program.isVisible()
+    window.navigation.setCurrentRow(1)
+    assert window.program.action_bar.isHidden()
+    window.navigation.setCurrentRow(0)
+    assert not window.program.action_bar.isHidden()

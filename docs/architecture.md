@@ -10,6 +10,7 @@
 | `ui/main_window.py` | 窗口、操作编排、预览确认、状态与配置 |
 | `ui/pages.py` | 连接、烧录、内存、擦除、设备表单；只产生操作请求 |
 | `ui/widgets.py` | 文件拖放输入框、虚拟 HEX 表格 |
+| `ui/icons.py` / `ui/theme.py` | Qt 渲染的矢量图标、共享视觉样式 |
 | `ui/client.py` | QProcess 生命周期、UTF-8 JSON 行收发、单任务约束、取消 |
 | `worker.py` | 协议入口、串行任务循环、日志事件、异常分类与清理 |
 | `core/models.py` | 配置、区域、数据段、擦除单元、参数校验、取消上下文 |
@@ -19,6 +20,7 @@
 | `backends/pyocd_backend.py` | CMSIS-DAP 发现、Session、Flash 算法与目标控制 |
 | `backends/demo.py` | 内存模拟探针，支持相同工作流 |
 | `settings.py` | JSON 项目预设读写 |
+| `scripts/preview_ui.py` | 使用模拟后端生成实际桌面界面截图 |
 
 ## 通信和任务生命周期
 

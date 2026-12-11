@@ -4,21 +4,23 @@ import base64
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QStandardPaths, Qt, QTimer
+from PySide6.QtCore import QSize, QStandardPaths, Qt, QTimer
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
     QScrollArea,
-    QSplitter,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -29,6 +31,7 @@ from daplink_tools.core.models import ToolError, number
 from daplink_tools.settings import load_profile, save_profile
 
 from .client import WorkerClient
+from .icons import icon
 from .pages import (
     FIRMWARE_SUFFIXES,
     ConnectionPanel,
@@ -45,8 +48,8 @@ class MainWindow(QMainWindow):
     def __init__(self, demo: bool = False, profile: str | None = None):
         super().__init__()
         self.setWindowTitle(f"DAPLink Tools {__version__}" + (" · 模拟模式" if demo else ""))
-        self.resize(1280, 980)
-        self.setMinimumSize(1050, 800)
+        self.resize(1240, 860)
+        self.setMinimumSize(1040, 740)
         self.setAcceptDrops(True)
         self.connected = False
         self._confirming = False
@@ -71,103 +74,187 @@ class MainWindow(QMainWindow):
 
     def _build_ui(self, demo: bool):
         central = QWidget()
+        central.setObjectName("appSurface")
         self.setCentralWidget(central)
-        root = QVBoxLayout(central)
-        root.setContentsMargins(20, 16, 20, 12)
-        root.setSpacing(12)
+        shell = QHBoxLayout(central)
+        shell.setContentsMargins(0, 0, 0, 0)
+        shell.setSpacing(0)
+        navigation_column = QFrame()
+        navigation_column.setObjectName("sidebar")
+        navigation_column.setFixedWidth(190)
+        nav_layout = QVBoxLayout(navigation_column)
+        nav_layout.setContentsMargins(16, 28, 16, 20)
+        nav_layout.setSpacing(22)
+        brand = QHBoxLayout()
+        brand.setSpacing(10)
+        logo = QLabel()
+        logo.setObjectName("brandLogo")
+        logo.setPixmap(icon("chip", "#ffffff").pixmap(25, 25))
+        logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        logo.setFixedSize(40, 40)
+        brand.addWidget(logo)
+        brand_text = QVBoxLayout()
+        brand_text.setSpacing(4)
+        brand_title = QLabel("DAPLink")
+        brand_title.setObjectName("brandTitle")
+        brand_caption = QLabel("DEVICE TOOLBOX")
+        brand_caption.setObjectName("brandCaption")
+        brand_text.addWidget(brand_title)
+        brand_text.addWidget(brand_caption)
+        brand.addLayout(brand_text)
+        nav_layout.addLayout(brand)
+        nav_label = QLabel("工作空间")
+        nav_label.setObjectName("navCaption")
+        nav_layout.addWidget(nav_label)
+        self.navigation = QListWidget()
+        self.navigation.setObjectName("navigation")
+        self.navigation.setIconSize(QSize(20, 20))
+        self.navigation.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.navigation.setSpacing(5)
+        for name, glyph in [
+            ("固件烧录", "download"),
+            ("内存读写", "memory"),
+            ("擦除工具", "erase"),
+            ("设备与控制", "device"),
+        ]:
+            item = QListWidgetItem(icon(glyph, "#a6b3ce"), name)
+            item.setSizeHint(QSize(130, 46))
+            self.navigation.addItem(item)
+        self.navigation.setCurrentRow(0)
+        nav_layout.addWidget(self.navigation, 1)
+        self.backend_status = QLabel("○  后端启动中")
+        self.backend_status.setObjectName("backendStatus")
+        nav_layout.addWidget(self.backend_status)
+        self.restart = button("重启后端", self.client.start)
+        self.restart.setObjectName("sidebarButton")
+        self.restart.setIcon(icon("refresh", "#a6b3ce"))
+        nav_layout.addWidget(self.restart)
+        version = QLabel(f"v{__version__}  ·  CMSIS-DAP")
+        version.setObjectName("sidebarVersion")
+        nav_layout.addWidget(version)
+        shell.addWidget(navigation_column)
+
+        content = QWidget()
+        content.setObjectName("workspace")
+        root = QVBoxLayout(content)
+        root.setContentsMargins(28, 24, 28, 18)
+        root.setSpacing(18)
         header = QHBoxLayout()
         title_column = QVBoxLayout()
-        title = QLabel("DAPLink Tools")
-        title.setObjectName("appTitle")
-        title_column.addWidget(title)
-        title_column.addWidget(description("固件烧录 / 内存读写 / 目标控制"))
-        header.addLayout(title_column)
-        header.addStretch()
-        self.badge = QLabel("模拟模式 · 不访问硬件" if demo else "CMSIS-DAP / pyOCD")
+        title_column.setSpacing(6)
+        self.page_title = QLabel("固件烧录")
+        self.page_title.setObjectName("pageTitle")
+        self.page_description = description("选择固件，一键完成烧录与校验。")
+        self.page_description.setWordWrap(False)
+        title_column.addWidget(self.page_title)
+        title_column.addWidget(self.page_description)
+        header.addLayout(title_column, 1)
+        self.badge = QLabel("模拟模式" if demo else "pyOCD")
         self.badge.setObjectName("modeBadge")
+        self.badge.setFixedHeight(28)
+        self.badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         if demo:
             self.badge.setProperty("demo", True)
         header.addWidget(self.badge)
-        self.load_button = button("加载配置", self._load_profile_dialog)
-        self.save_button = button("保存配置", self._save_profile_dialog)
+        self.badge.setToolTip("全部操作仅作用于模拟内存，不访问硬件" if demo else "CMSIS-DAP / pyOCD 后端")
+        self.load_button = button("打开项目", self._load_profile_dialog)
+        self.load_button.setIcon(icon("folder"))
+        self.save_button = button("保存", self._save_profile_dialog)
+        self.save_button.setIcon(icon("save"))
+        self.load_button.setProperty("quiet", True)
+        self.save_button.setProperty("quiet", True)
         header.addWidget(self.load_button)
         header.addWidget(self.save_button)
         root.addLayout(header)
         self.connection = ConnectionPanel()
         root.addWidget(self.connection)
 
-        body = QSplitter(Qt.Orientation.Horizontal)
-        navigation_column = QWidget()
-        navigation_column.setObjectName("navigationColumn")
-        nav_layout = QVBoxLayout(navigation_column)
-        nav_layout.setContentsMargins(8, 16, 8, 12)
-        self.navigation = QListWidget()
-        self.navigation.setObjectName("navigation")
-        self.navigation.addItems(["固件下载", "内存读写", "擦除工具", "设备与控制"])
-        self.navigation.setCurrentRow(0)
-        nav_layout.addWidget(self.navigation)
-        nav_layout.addWidget(description("烧录一键完成\n写入后读回校验"))
-        self.restart = button("重启后端", self.client.start)
-        nav_layout.addWidget(self.restart)
-        body.addWidget(navigation_column)
-        body.setCollapsible(0, False)
-
-        workspace = QSplitter(Qt.Orientation.Vertical)
         self.pages = QStackedWidget()
         self.program = ProgramPage()
         self.memory = MemoryPage()
         self.erase = ErasePage()
         self.device = DevicePage()
+        # Keep the primary programming action outside the scrollable page, so it
+        # stays reachable with a small window or expanded diagnostics.
+        self.program.layout().removeWidget(self.program.action_bar)
         for page in [self.program, self.memory, self.erase, self.device]:
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
             scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-            page.setMinimumSize(page.minimumSizeHint())
+            scroll.setObjectName("pageScroll")
+            page.layout().setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
             scroll.setWidget(page)
             self.pages.addWidget(scroll)
-        workspace.addWidget(self.pages)
-        log_widget = QWidget()
-        log_layout = QVBoxLayout(log_widget)
-        log_layout.setContentsMargins(10, 0, 10, 0)
+        root.addWidget(self.pages, 1)
+        root.addWidget(self.program.action_bar)
+        self.log_panel = QFrame()
+        self.log_panel.setObjectName("logPanel")
+        log_layout = QVBoxLayout(self.log_panel)
+        log_layout.setContentsMargins(14, 8, 14, 8)
+        log_layout.setSpacing(8)
         log_header = QHBoxLayout()
-        log_header.addWidget(QLabel("操作日志"))
+        self.log_toggle = button("操作日志", self._toggle_log)
+        self.log_toggle.setCheckable(True)
+        self.log_toggle.setProperty("quiet", True)
+        self.log_toggle.setIcon(icon("chevron"))
+        log_header.addWidget(self.log_toggle)
+        self.log_summary = description("等待操作")
+        log_header.addWidget(self.log_summary, 1)
         log_header.addStretch()
-        log_header.addWidget(button("保存日志", self._save_log))
-        log_header.addWidget(button("清空", lambda: self.log_view.clear()))
+        for control in [button("导出", self._save_log), button("清空", lambda: self.log_view.clear())]:
+            control.setProperty("quiet", True)
+            log_header.addWidget(control)
         log_layout.addLayout(log_header)
         self.log_view = QPlainTextEdit()
         self.log_view.setObjectName("operationLog")
         self.log_view.setReadOnly(True)
         self.log_view.setMaximumBlockCount(5000)
         self.log_view.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        self.log_view.setFixedHeight(155)
+        self.log_view.hide()
         log_layout.addWidget(self.log_view)
-        workspace.addWidget(log_widget)
-        workspace.setSizes([540, 150])
-        workspace.setStretchFactor(0, 4)
-        workspace.setStretchFactor(1, 1)
-        body.addWidget(workspace)
-        body.setStretchFactor(1, 1)
-        body.setSizes([165, 1050])
-        root.addWidget(body, 1)
+        root.addWidget(self.log_panel)
 
         progress_row = QHBoxLayout()
         self.phase = QLabel("正在启动后端…")
-        self.phase.setMinimumWidth(220)
+        self.phase.setObjectName("taskPhase")
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
-        self.progress.setMaximumHeight(18)
+        self.progress.setFixedHeight(5)
+        self.progress.setMaximumWidth(240)
+        self.progress.setTextVisible(False)
         self.cancel = button("取消任务", self.client.cancel)
+        progress_row.addWidget(description("任务状态"))
         progress_row.addWidget(self.phase)
+        progress_row.addStretch()
         progress_row.addWidget(self.progress, 1)
         progress_row.addWidget(self.cancel)
         root.addLayout(progress_row)
+        shell.addWidget(content, 1)
         self.status = QLabel("未连接")
         self.statusBar().addWidget(self.status, 1)
-        self.statusBar().addPermanentWidget(QLabel("单探针会话 · 自动解锁关闭"))
+        self.statusBar().addPermanentWidget(QLabel("自动解锁已关闭"))
+
+    def _toggle_log(self):
+        expanded = self.log_toggle.isChecked()
+        self.log_view.setVisible(expanded)
+        self.log_toggle.setIcon(icon("down" if expanded else "chevron"))
+
+    def _navigate(self, index: int):
+        self.pages.setCurrentIndex(index)
+        self.program.action_bar.setVisible(index == 0)
+        titles = [
+            ("固件烧录", "选择固件，一键完成烧录与校验。"),
+            ("内存读写", "按地址读取、检查与写入 Flash 或 RAM。"),
+            ("擦除工具", "选择擦除范围，核对边界后执行。"),
+            ("设备与控制", "查看目标状态、内存布局与运行控制。"),
+        ]
+        self.page_title.setText(titles[index][0])
+        self.page_description.setText(titles[index][1])
 
     def _wire(self):
-        self.navigation.currentRowChanged.connect(self.pages.setCurrentIndex)
+        self.navigation.currentRowChanged.connect(self._navigate)
         self.connection.refresh_requested.connect(lambda: self.request("discover", {}))
         self.connection.connect_requested.connect(self._connect_device)
         self.connection.disconnect_requested.connect(lambda: self.request("disconnect", {}))
@@ -183,6 +270,7 @@ class MainWindow(QMainWindow):
         self.client.log.connect(self._append_log)
 
     def _ready_changed(self, ready: bool):
+        self.backend_status.setText("●  后端已就绪" if ready else "○  后端已停止")
         self._update_enabled()
         if ready:
             self._append_log("INFO", "后端已就绪")
@@ -217,12 +305,17 @@ class MainWindow(QMainWindow):
             available and not self.connected and self.connection.probe.count() > 0
         )
         self.connection.disconnect_button.setEnabled(connected)
+        self.connection.connect_button.setVisible(not self.connected)
+        self.connection.disconnect_button.setVisible(self.connected)
         self.load_button.setEnabled(available and not self.connected)
         self.save_button.setEnabled(available)
         self.restart.setEnabled(not self.client.ready and not self.client.busy)
+        self.restart.setVisible(not self.client.ready)
         self.cancel.setEnabled(self.client.busy)
+        self.cancel.setVisible(self.client.busy)
         for page in [self.program, self.memory, self.erase, self.device]:
             page.setEnabled(available)
+        self.program.action_bar.setEnabled(available)
         capabilities = set(self._device_info.get("capabilities", []))
         for item, capability in [
             (self.program.program, "program"),
@@ -277,6 +370,8 @@ class MainWindow(QMainWindow):
         self.progress.setValue(100)
         self.phase.setText(f"完成 · {data.get('elapsed', 0):.2f} s")
         if command == "discover":
+            self.phase.setText("就绪 · 等待操作")
+            self.progress.setValue(0)
             self.connection.set_discovery(data["probes"], data["targets"])
             self._append_log("INFO", f"发现 {len(data['probes'])} 个 CMSIS-DAP 探针")
             if not self._restored_settings:
@@ -291,7 +386,9 @@ class MainWindow(QMainWindow):
             self._show_state(data["state"])
             self._append_log("INFO", f"{data['target']} · {data['backend']} · {data['state']}")
         elif command == "inspect":
+            self.phase.setText(f"镜像已解析 · {data.get('elapsed', 0):.2f} s")
             self.program.show_summary(data)
+            self._append_log("INFO", f"镜像解析完成：{data['name']}，{data['size']:,} 字节")
         elif command == "prepare":
             if data["kind"] == "program":
                 self.program.show_summary(data)
@@ -432,6 +529,12 @@ class MainWindow(QMainWindow):
     def _append_log(self, level: str, message: str):
         timestamp = datetime.now().strftime("%H:%M:%S.%f")[:-3]
         self.log_view.appendPlainText(f"{timestamp} [{level}] {message}")
+        first_line = message.splitlines()[0] if message else ""
+        self.log_summary.setText(first_line[:60] + ("…" if len(first_line) > 60 else ""))
+        self.log_summary.setToolTip(message)
+        if level == "ERROR":
+            self.log_toggle.setChecked(True)
+            self._toggle_log()
 
     def _profile_data(self) -> dict:
         return {

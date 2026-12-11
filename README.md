@@ -45,7 +45,9 @@ Flash 写入默认保留涉及擦除块中未覆盖的数据，仍会使用目�
 
 ## 架构与开发
 
-见 [实现架构](docs/architecture.md) 和 [功能与技术路线](docs/desktop-tool-design.md)。原始 BAT 保留不变，便于对照与回归。
+见 [实现架构](docs/architecture.md)、[界面设计](docs/ui-design.md) 和 [功能与技术路线](docs/desktop-tool-design.md)。原始 BAT 保留不变，便于对照与回归。
+
+连接模式、复位方式和 CMSIS-Pack 在连接栏右侧的高级设置中展开。日志默认收起，点击“操作日志”查看完整输出，出错时自动展开。烧录操作栏固定显示，镜像预览与一键烧录保持分离。
 
 ```powershell
 $env:QT_QPA_PLATFORM = "offscreen"
