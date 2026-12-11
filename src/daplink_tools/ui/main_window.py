@@ -1,651 +1,1389 @@
+"""Main window: navigation rail, connection bar, pages, log console and the task pipeline.
+
+Every user action runs as a *flow*: it connects first when needed (finding the probe first if
+none is known), runs one or more worker commands, and ends with a result on the page that
+started it. Routine failures are shown inline; only destructive plans open a dialog.
+"""
+
 from __future__ import annotations
 
 import base64
+import html
+import os
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import Callable
 
-from PySide6.QtCore import QSize, QStandardPaths, Qt, QTimer
-from PySide6.QtGui import QFontDatabase
+from PySide6.QtCore import (
+    QByteArray,
+    QElapsedTimer,
+    QFileSystemWatcher,
+    QProcess,
+    QSize,
+    QStandardPaths,
+    Qt,
+    QTimer,
+)
+from PySide6.QtGui import QActionGroup, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QApplication,
+    QButtonGroup,
     QDialog,
-    QDialogButtonBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
-    QLayout,
-    QListWidget,
-    QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
-    QPlainTextEdit,
     QProgressBar,
-    QScrollArea,
+    QSplitter,
     QStackedWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from daplink_tools import __version__
-from daplink_tools.core.models import ToolError, number
+from daplink_tools.core.models import ToolError
 from daplink_tools.settings import load_profile, save_profile
 
+from . import icons, theme
 from .client import WorkerClient
-from .icons import icon
+from .inspector import ImageInspector
 from .pages import (
     FIRMWARE_SUFFIXES,
-    ConnectionPanel,
+    NO_PROBE_HINT,
+    ConnectionBar,
     DevicePage,
     ErasePage,
     MemoryPage,
+    PlanDialog,
     ProgramPage,
-    button,
-    description,
+    frequency_text,
+    state_label,
+    when,
 )
+from .widgets import Console, Pill, button, human_size, native_path, range_text, vline
+
+PAGES = ("program", "memory", "erase", "device")
+NAVIGATION = (("烧录", "download"), ("内存", "memory"), ("擦除", "erase"), ("设备", "device"))
+THEME_MODES = (("system", "跟随系统", "monitor"), ("light", "浅色", "sun"), ("dark", "深色", "moon"))
+MAX_RECENT = 8
+PHASES = {
+    "discover": "查找探针…",
+    "connect": "连接目标…",
+    "disconnect": "断开连接…",
+    "verify": "读回校验…",
+    "read": "读取中…",
+    "info": "读取状态…",
+    "control": "控制目标…",
+    "discard": "放弃预览…",
+}
+PREPARE_PHASES = {"program": "检查固件…", "write": "检查写入范围…"}
+EXECUTE_PHASES = {"program": "擦写…", "write": "写入…", "erase_range": "擦除…", "erase_all": "整片擦除…"}
+EXECUTE_FAILURES = {
+    "program": "烧录失败",
+    "write": "写入失败",
+    "erase_range": "擦除失败",
+    "erase_all": "整片擦除失败",
+}
+FAILURES = {
+    "discover": "查找探针失败",
+    "connect": "连接失败",
+    "disconnect": "断开失败",
+    "prepare": "检查未通过",
+    "verify": "校验失败",
+    "read": "读取失败",
+    "info": "读取目标状态失败",
+    "control": "目标控制失败",
+    "discard": "操作失败",
+}
+# Programming reports erase/write and then read-back; one bar covers both.
+PROGRAM_WEIGHTS = {"擦写": (0, 85), "读回校验": (85, 15)}
+CONTROL_TEXT = {"reset": "复位运行", "reset_halt": "复位并暂停", "halt": "暂停", "resume": "继续运行"}
+
+
+def default_settings_path() -> str:
+    folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppConfigLocation)
+    return str(Path(folder) / "settings.local.json")
+
+
+@dataclass
+class Flow:
+    """One user action from click to result; it may span several worker commands."""
+
+    kind: str
+    origin: str
+    then: Callable[[], None] | None = None
+    cancelled: bool = False
+    timer: QElapsedTimer = field(default_factory=QElapsedTimer)
+
+    def seconds(self) -> float:
+        return self.timer.elapsed() / 1000
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, demo: bool = False, profile: str | None = None):
+    def __init__(self, demo: bool = False, profile: str | None = None, settings_path: str | None = None):
         super().__init__()
+        self.demo = demo
         self.setWindowTitle(f"DAPLink Tools {__version__}" + (" · 模拟模式" if demo else ""))
-        self.resize(1240, 860)
-        self.setMinimumSize(1040, 740)
+        self.setMinimumSize(960, 640)
+        self.resize(1180, 780)
         self.setAcceptDrops(True)
         self.connected = False
+        self._device: dict = {}
+        self._known_regions: dict = {}
+        self._flow: Flow | None = None
+        self._plan: dict | None = None
+        self._command = ""
         self._confirming = False
-        self._device_info: dict = {}
-        self._startup_profile = profile
-        self._restored_settings = False
-        self._settings_path = str(
-            Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppConfigLocation))
-            / "settings.local.json"
-        )
+        self._image: dict | None = None
+        self._inspect_token = -1
+        self._inspect_reason = ""
+        self._file_signature = None
+        self._file_updated: datetime | None = None
+        self._last_flash: dict | None = None
+        self._recent: list[str] = []
+        self._unseen_errors = 0
+        self._probe_count = -1
+        self._console_height = 220
+        self._applying_theme = False
+        self._settings_path = settings_path or default_settings_path()
+        settings, problem = self._read_settings()
+        ui = settings.get("ui") if isinstance(settings.get("ui"), dict) else {}
+        mode = ui.get("theme")
+        self._theme_mode = mode if mode in {"system", "light", "dark"} else "system"
+        self._apply_theme()  # Before building, so widgets start with the right colours.
+
         self.client = WorkerClient(demo, self)
-        self._build_ui(demo)
+        self.inspector = ImageInspector(self)
+        self.watcher = QFileSystemWatcher(self)
+        self._inspect_timer = self._timer(300, self._inspect)
+        self._change_timer = self._timer(400, self._check_file)
+        self._done_timer = self._timer(8000, self._clear_done)
+        self._tick = QTimer(self)
+        self._tick.setInterval(100)
+        self._tick.timeout.connect(self._tick_elapsed)
+        self._build()
         self._wire()
-        self._update_enabled()
+        self._sync_theme_controls()
+        self._restore(settings, ui)
+        if profile:
+            self._load_profile(profile)
         self._append_log(
             "INFO",
-            "模拟模式：全部数据仅存于内存，不访问硬件。"
+            "模拟模式：所有数据只保存在内存中，不访问硬件。"
             if demo
-            else "后端初始化中。连接前请选择正确目标；自动解锁擦除已禁用。",
+            else "后端启动中。连接失败时不会自动整片擦除解锁。",
         )
+        if problem:
+            self._append_log("WARNING", problem)
+        self._update_enabled()
         QTimer.singleShot(0, self.client.start)
 
-    def _build_ui(self, demo: bool):
+    def _timer(self, msecs: int, callback) -> QTimer:
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.setInterval(msecs)
+        timer.timeout.connect(callback)
+        return timer
+
+    # --- layout -------------------------------------------------------------------------------
+
+    def _build(self) -> None:
         central = QWidget()
-        central.setObjectName("appSurface")
+        central.setObjectName("central")
         self.setCentralWidget(central)
         shell = QHBoxLayout(central)
         shell.setContentsMargins(0, 0, 0, 0)
         shell.setSpacing(0)
-        navigation_column = QFrame()
-        navigation_column.setObjectName("sidebar")
-        navigation_column.setFixedWidth(190)
-        nav_layout = QVBoxLayout(navigation_column)
-        nav_layout.setContentsMargins(16, 28, 16, 20)
-        nav_layout.setSpacing(22)
-        brand = QHBoxLayout()
-        brand.setSpacing(10)
-        logo = QLabel()
-        logo.setObjectName("brandLogo")
-        logo.setPixmap(icon("chip", "#ffffff").pixmap(25, 25))
-        logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        logo.setFixedSize(40, 40)
-        brand.addWidget(logo)
-        brand_text = QVBoxLayout()
-        brand_text.setSpacing(4)
-        brand_title = QLabel("DAPLink")
-        brand_title.setObjectName("brandTitle")
-        brand_caption = QLabel("DEVICE TOOLBOX")
-        brand_caption.setObjectName("brandCaption")
-        brand_text.addWidget(brand_title)
-        brand_text.addWidget(brand_caption)
-        brand.addLayout(brand_text)
-        nav_layout.addLayout(brand)
-        nav_label = QLabel("工作空间")
-        nav_label.setObjectName("navCaption")
-        nav_layout.addWidget(nav_label)
-        self.navigation = QListWidget()
-        self.navigation.setObjectName("navigation")
-        self.navigation.setIconSize(QSize(20, 20))
-        self.navigation.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.navigation.setSpacing(5)
-        for name, glyph in [
-            ("固件烧录", "download"),
-            ("内存读写", "memory"),
-            ("擦除工具", "erase"),
-            ("设备与控制", "device"),
-        ]:
-            item = QListWidgetItem(icon(glyph, "#a6b3ce"), name)
-            item.setSizeHint(QSize(130, 46))
-            self.navigation.addItem(item)
-        self.navigation.setCurrentRow(0)
-        nav_layout.addWidget(self.navigation, 1)
-        self.backend_status = QLabel("○  后端启动中")
-        self.backend_status.setObjectName("backendStatus")
-        nav_layout.addWidget(self.backend_status)
-        self.restart = button("重启后端", self.client.start)
-        self.restart.setObjectName("sidebarButton")
-        self.restart.setIcon(icon("refresh", "#a6b3ce"))
-        nav_layout.addWidget(self.restart)
-        version = QLabel(f"v{__version__}  ·  CMSIS-DAP")
-        version.setObjectName("sidebarVersion")
-        nav_layout.addWidget(version)
-        shell.addWidget(navigation_column)
-
+        shell.addWidget(self._build_rail())
         content = QWidget()
-        content.setObjectName("workspace")
-        root = QVBoxLayout(content)
-        root.setContentsMargins(28, 24, 28, 18)
-        root.setSpacing(18)
-        header = QHBoxLayout()
-        title_column = QVBoxLayout()
-        title_column.setSpacing(6)
-        self.page_title = QLabel("固件烧录")
-        self.page_title.setObjectName("pageTitle")
-        self.page_description = description("选择固件，一键完成烧录与校验。")
-        self.page_description.setWordWrap(False)
-        title_column.addWidget(self.page_title)
-        title_column.addWidget(self.page_description)
-        header.addLayout(title_column, 1)
-        self.badge = QLabel("模拟模式" if demo else "pyOCD")
-        self.badge.setObjectName("modeBadge")
-        self.badge.setFixedHeight(28)
-        self.badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        if demo:
-            self.badge.setProperty("demo", True)
-        header.addWidget(self.badge)
-        self.badge.setToolTip("全部操作仅作用于模拟内存，不访问硬件" if demo else "CMSIS-DAP / pyOCD 后端")
-        self.load_button = button("打开项目", self._load_profile_dialog)
-        self.load_button.setIcon(icon("folder"))
-        self.save_button = button("保存", self._save_profile_dialog)
-        self.save_button.setIcon(icon("save"))
-        self.load_button.setProperty("quiet", True)
-        self.save_button.setProperty("quiet", True)
-        header.addWidget(self.load_button)
-        header.addWidget(self.save_button)
-        root.addLayout(header)
-        self.connection = ConnectionPanel()
-        root.addWidget(self.connection)
-
+        content.setObjectName("content")
+        column = QVBoxLayout(content)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        self.connection = ConnectionBar()
+        column.addWidget(self.connection)
         self.pages = QStackedWidget()
+        self.pages.setObjectName("pages")
+        self.pages.setMinimumHeight(240)
         self.program = ProgramPage()
         self.memory = MemoryPage()
         self.erase = ErasePage()
         self.device = DevicePage()
-        # Keep the primary programming action outside the scrollable page, so it
-        # stays reachable with a small window or expanded diagnostics.
-        self.program.layout().removeWidget(self.program.action_bar)
-        for page in [self.program, self.memory, self.erase, self.device]:
-            scroll = QScrollArea()
-            scroll.setWidgetResizable(True)
-            scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-            scroll.setObjectName("pageScroll")
-            page.layout().setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
-            scroll.setWidget(page)
-            self.pages.addWidget(scroll)
-        root.addWidget(self.pages, 1)
-        root.addWidget(self.program.action_bar)
-        self.log_panel = QFrame()
-        self.log_panel.setObjectName("logPanel")
-        log_layout = QVBoxLayout(self.log_panel)
-        log_layout.setContentsMargins(14, 8, 14, 8)
-        log_layout.setSpacing(8)
-        log_header = QHBoxLayout()
-        self.log_toggle = button("操作日志", self._toggle_log)
-        self.log_toggle.setCheckable(True)
-        self.log_toggle.setProperty("quiet", True)
-        self.log_toggle.setIcon(icon("chevron"))
-        log_header.addWidget(self.log_toggle)
-        self.log_summary = description("等待操作")
-        log_header.addWidget(self.log_summary, 1)
-        log_header.addStretch()
-        for control in [button("导出", self._save_log), button("清空", lambda: self.log_view.clear())]:
-            control.setProperty("quiet", True)
-            log_header.addWidget(control)
-        log_layout.addLayout(log_header)
-        self.log_view = QPlainTextEdit()
-        self.log_view.setObjectName("operationLog")
-        self.log_view.setReadOnly(True)
-        self.log_view.setMaximumBlockCount(5000)
-        self.log_view.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
-        self.log_view.setFixedHeight(155)
-        self.log_view.hide()
-        log_layout.addWidget(self.log_view)
-        root.addWidget(self.log_panel)
-
-        progress_row = QHBoxLayout()
-        self.phase = QLabel("正在启动后端…")
-        self.phase.setObjectName("taskPhase")
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 100)
-        self.progress.setValue(0)
-        self.progress.setFixedHeight(5)
-        self.progress.setMaximumWidth(240)
-        self.progress.setTextVisible(False)
-        self.cancel = button("取消任务", self.client.cancel)
-        progress_row.addWidget(description("任务状态"))
-        progress_row.addWidget(self.phase)
-        progress_row.addStretch()
-        progress_row.addWidget(self.progress, 1)
-        progress_row.addWidget(self.cancel)
-        root.addLayout(progress_row)
+        for page in (self.program, self.memory, self.erase, self.device):
+            self.pages.addWidget(page)
+        self.console_panel = self._build_console()
+        self.splitter = QSplitter(Qt.Orientation.Vertical)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.setHandleWidth(1)
+        self.splitter.addWidget(self.pages)
+        self.splitter.addWidget(self.console_panel)
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 0)
+        self.console_panel.hide()
+        column.addWidget(self.splitter, 1)
+        column.addWidget(self._build_status())
         shell.addWidget(content, 1)
-        self.status = QLabel("未连接")
-        self.statusBar().addWidget(self.status, 1)
-        self.statusBar().addPermanentWidget(QLabel("自动解锁已关闭"))
 
-    def _toggle_log(self):
-        expanded = self.log_toggle.isChecked()
-        self.log_view.setVisible(expanded)
-        self.log_toggle.setIcon(icon("down" if expanded else "chevron"))
+        more = self.connection.more_menu
+        self.load_action = more.addAction("打开项目配置…", self._load_profile_dialog)
+        more.addAction("保存项目配置…", self._save_profile_dialog)
+        more.addSeparator()
+        more.addAction("导出日志…", self._save_log)
+        more.addSeparator()
+        more.addAction("关于 DAPLink Tools", self._about)
 
-    def _navigate(self, index: int):
-        self.pages.setCurrentIndex(index)
-        self.program.action_bar.setVisible(index == 0)
-        titles = [
-            ("固件烧录", "选择固件，一键完成烧录与校验。"),
-            ("内存读写", "按地址读取、检查与写入 Flash 或 RAM。"),
-            ("擦除工具", "选择擦除范围，核对边界后执行。"),
-            ("设备与控制", "查看目标状态、内存布局与运行控制。"),
-        ]
-        self.page_title.setText(titles[index][0])
-        self.page_description.setText(titles[index][1])
+    def _build_rail(self) -> QFrame:
+        rail = QFrame()
+        rail.setObjectName("rail")
+        rail.setFixedWidth(76)
+        layout = QVBoxLayout(rail)
+        layout.setContentsMargins(8, 14, 8, 12)
+        layout.setSpacing(6)
+        brand = QLabel()
+        brand.setObjectName("brandMark")
+        brand.setFixedSize(36, 36)
+        brand.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        brand.setToolTip(f"DAPLink Tools {__version__}")
+        icons.bind(brand, "chip", "accent_text", size=20)
+        layout.addWidget(brand, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addSpacing(14)
+        self.nav = QButtonGroup(self)
+        self.nav.setExclusive(True)
+        for index, (text, glyph) in enumerate(NAVIGATION):
+            item = QToolButton()
+            item.setObjectName("navButton")
+            item.setText(text)
+            item.setCheckable(True)
+            item.setCursor(Qt.CursorShape.PointingHandCursor)
+            item.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            item.setIconSize(QSize(20, 20))
+            item.setFixedSize(60, 56)
+            item.setToolTip(f"{text}（Ctrl+{index + 1}）")
+            icons.bind(item, glyph, "rail_text", checked_role="rail_active_text", size=20)
+            self.nav.addButton(item, index)
+            layout.addWidget(item, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.nav.button(0).setChecked(True)
+        layout.addStretch(1)
+        self.theme_button = QToolButton()
+        self.theme_button.setObjectName("railButton")
+        self.theme_button.setIconSize(QSize(18, 18))
+        self.theme_button.setFixedSize(40, 40)
+        self.theme_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.theme_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(self.theme_button)
+        self.theme_actions = QActionGroup(self)
+        self.theme_actions.setExclusive(True)
+        for mode, text, _glyph in THEME_MODES:
+            action = menu.addAction(text)
+            action.setCheckable(True)
+            action.setData(mode)
+            self.theme_actions.addAction(action)
+        self.theme_actions.triggered.connect(lambda action: self._set_theme(action.data()))
+        self.theme_button.setMenu(menu)
+        icons.bind(self.theme_button, "monitor", "rail_text", size=18)
+        layout.addWidget(self.theme_button, 0, Qt.AlignmentFlag.AlignHCenter)
+        return rail
 
-    def _wire(self):
-        self.navigation.currentRowChanged.connect(self._navigate)
-        self.connection.refresh_requested.connect(lambda: self.request("discover", {}))
-        self.connection.connect_requested.connect(self._connect_device)
-        self.connection.disconnect_requested.connect(lambda: self.request("disconnect", {}))
-        for page in [self.program, self.memory, self.erase, self.device]:
-            page.requested.connect(self.request)
+    def _build_console(self) -> QFrame:
+        panel = QFrame()
+        panel.setObjectName("consolePanel")
+        panel.setMinimumHeight(120)
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        head = QHBoxLayout()
+        head.setContentsMargins(14, 6, 8, 2)
+        head.setSpacing(2)
+        head.addWidget(QLabel("操作日志"))
+        head.addStretch(1)
+        for text, callback, tip in (
+            ("复制", self._copy_log, "复制全部日志"),
+            ("导出…", self._save_log, "保存为文本文件，便于反馈问题"),
+            ("清空", self._clear_log, "清空日志"),
+        ):
+            head.addWidget(button(text, callback, variant="console", tooltip=tip))
+        head.addWidget(
+            button(
+                callback=lambda: self._set_console(False),
+                variant="console",
+                icon_name="x",
+                icon_role="text_muted",
+                tooltip="收起日志（Ctrl+L）",
+            )
+        )
+        layout.addLayout(head)
+        self.console = Console()
+        layout.addWidget(self.console, 1)
+        return panel
+
+    def _build_status(self) -> QFrame:
+        bar = QFrame()
+        bar.setObjectName("statusBar")
+        bar.setFixedHeight(32)
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(8, 0, 12, 0)
+        layout.setSpacing(8)
+        self.log_button = button(
+            "日志",
+            self._toggle_console,
+            variant="ghost",
+            icon_name="log",
+            tooltip="显示或隐藏操作日志（Ctrl+L）",
+        )
+        self.log_button.setCheckable(True)
+        layout.addWidget(self.log_button)
+        self.error_badge = Pill("0", "danger")
+        self.error_badge.setToolTip("有新的错误，打开日志查看详情")
+        self.error_badge.hide()
+        layout.addWidget(self.error_badge)
+        layout.addWidget(vline())
+        self.backend_label = QLabel()
+        layout.addWidget(self.backend_label)
+        layout.addStretch(1)
+        self.task_label = QLabel()
+        self.task_label.setObjectName("statusTask")
+        self.task_progress = QProgressBar()
+        self.task_progress.setTextVisible(False)
+        self.task_progress.setFixedSize(120, 6)
+        self.task_time = QLabel()
+        self.task_time.setMinimumWidth(42)
+        self.task_cancel = button(
+            "取消", self._cancel, variant="ghost", icon_name="stop", tooltip="在安全边界停止当前任务"
+        )
+        for widget in (self.task_label, self.task_progress, self.task_time, self.task_cancel):
+            layout.addWidget(widget)
+        self.restart_button = button(
+            "重启后端",
+            self._restart_backend,
+            variant="ghost",
+            icon_name="refresh",
+            tooltip="重新启动硬件后端进程",
+        )
+        layout.addWidget(self.restart_button)
+        if self.demo:
+            demo = Pill("模拟模式", "warning")
+            demo.setToolTip("所有操作只作用于内存中的模拟数据，不访问硬件")
+            layout.addWidget(demo)
+        layout.addWidget(vline())
+        shield = QLabel()
+        icons.bind(shield, "shield", "success", size=14)
+        layout.addWidget(shield)
+        unlock = QLabel("自动解锁已关闭")
+        unlock.setToolTip("连接失败时不会自动整片擦除解锁芯片，芯片数据不会因为连接而被清除")
+        layout.addWidget(unlock)
+        return bar
+
+    def _wire(self) -> None:
+        self.nav.idClicked.connect(self._navigate)
+        bar = self.connection
+        bar.refresh_requested.connect(self._refresh_probes)
+        bar.connect_requested.connect(self._connect_clicked)
+        bar.disconnect_requested.connect(self._disconnect)
+        bar.target.currentTextChanged.connect(lambda _: (self._apply_known_regions(), self._update_hint()))
+        bar.frequency.currentIndexChanged.connect(lambda _: self._update_hint())
+        bar.probe.currentIndexChanged.connect(lambda _: self._update_enabled())
+        program = self.program
+        program.program_requested.connect(self._flash)
+        program.verify_requested.connect(self._verify)
+        program.cancel_requested.connect(self._cancel)
+        program.file_chosen.connect(self._choose_firmware)
+        program.base_changed.connect(self._base_changed)
+        program.recent_cleared.connect(self._clear_recent)
+        program.run_after.toggled.connect(lambda _: self._update_hint())
+        self.memory.read_requested.connect(self._read)
+        self.memory.write_requested.connect(self._write)
         self.memory.export_requested.connect(self._export_memory)
-        self.client.ready_changed.connect(self._ready_changed)
-        self.client.busy_changed.connect(self._busy_changed)
-        self.client.connection_changed.connect(self._connection_changed)
-        self.client.result.connect(self._result)
-        self.client.failed.connect(self._failed)
-        self.client.progress.connect(self._progress)
-        self.client.log.connect(self._append_log)
+        self.erase.erase_range_requested.connect(self._erase_range)
+        self.erase.erase_all_requested.connect(self._erase_all)
+        self.device.connect_requested.connect(self._connect_clicked)
+        self.device.refresh_requested.connect(self._refresh_info)
+        self.device.control_requested.connect(self._control)
+        client = self.client
+        client.ready_changed.connect(self._ready_changed)
+        client.busy_changed.connect(lambda _: self._update_enabled())
+        client.connection_changed.connect(self._connection_changed)
+        client.result.connect(self._result)
+        client.failed.connect(self._failed)
+        client.progress.connect(self._progress)
+        client.log.connect(self._append_log)
+        client.process.stateChanged.connect(lambda _: self._update_enabled())
+        self.inspector.finished.connect(self._inspected)
+        self.inspector.failed.connect(self._inspect_failed)
+        self.watcher.fileChanged.connect(lambda _: self._change_timer.start())
+        self.watcher.directoryChanged.connect(lambda _: self._change_timer.start())
+        QGuiApplication.styleHints().colorSchemeChanged.connect(self._system_scheme_changed)
+        shortcuts = [
+            ("F5", self._flash_shortcut),
+            ("Ctrl+Return", lambda: self.pages.currentIndex() == 0 and self._flash()),
+            ("Ctrl+O", self._open_shortcut),
+            ("Ctrl+L", self._toggle_console),
+            *[(f"Ctrl+{index + 1}", lambda i=index: self._navigate(i)) for index in range(len(PAGES))],
+        ]
+        for keys, callback in shortcuts:
+            QShortcut(QKeySequence(keys), self).activated.connect(callback)
 
-    def _ready_changed(self, ready: bool):
-        self.backend_status.setText("●  后端已就绪" if ready else "○  后端已停止")
+    # --- theme --------------------------------------------------------------------------------
+
+    def _set_theme(self, mode: str) -> None:
+        self._theme_mode = mode if mode in {"system", "light", "dark"} else "system"
+        self._apply_theme()
+        self._sync_theme_controls()
+
+    def _apply_theme(self) -> None:
+        if self._applying_theme:
+            return
+        self._applying_theme = True
+        try:
+            hints = QGuiApplication.styleHints()
+            if hasattr(hints, "setColorScheme"):  # Qt 6.8+: also switches the Windows title bar.
+                hints.setColorScheme(
+                    {"light": Qt.ColorScheme.Light, "dark": Qt.ColorScheme.Dark}.get(
+                        self._theme_mode, Qt.ColorScheme.Unknown
+                    )
+                )
+            dark = hints.colorScheme() == Qt.ColorScheme.Dark
+            theme.apply(QApplication.instance(), theme.resolve(self._theme_mode, dark))
+            icons.refresh()
+            if hasattr(self, "program"):
+                self.program.memory_map.update()
+                self.memory.table.viewport().update()
+        finally:
+            self._applying_theme = False
+
+    def _system_scheme_changed(self, *_args) -> None:
+        if self._theme_mode == "system":
+            self._apply_theme()
+
+    def _sync_theme_controls(self) -> None:
+        for mode, text, glyph in THEME_MODES:
+            if mode == self._theme_mode:
+                icons.rebind(self.theme_button, glyph)
+                self.theme_button.setToolTip(f"外观：{text}")
+        for action in self.theme_actions.actions():
+            action.setChecked(action.data() == self._theme_mode)
+
+    # --- navigation and console ---------------------------------------------------------------
+
+    def _navigate(self, index: int) -> None:
+        self.pages.setCurrentIndex(index)
+        item = self.nav.button(index)
+        if not item.isChecked():
+            item.setChecked(True)
+        self._update_task_area()
+
+    def _current_page(self) -> str:
+        return PAGES[self.pages.currentIndex()]
+
+    def _page(self, origin: str):
+        return {"program": self.program, "memory": self.memory, "erase": self.erase, "device": self.device}[
+            origin
+        ]
+
+    def _toggle_console(self) -> None:
+        self._set_console(self.console_panel.isHidden())
+
+    def _set_console(self, visible: bool) -> None:
+        if not visible and not self.console_panel.isHidden():
+            self._console_height = self.console_panel.height()
+        self.console_panel.setVisible(visible)
+        self.log_button.setChecked(visible)
+        if visible:
+            total = sum(self.splitter.sizes()) or self.splitter.height()
+            height = max(120, min(self._console_height, total - 260))
+            self.splitter.setSizes([max(1, total - height), height])
+            self._unseen_errors = 0
+            self.error_badge.hide()
+            bar = self.console.verticalScrollBar()
+            bar.setValue(bar.maximum())
+
+    def _append_log(self, level: str, message: str) -> None:
+        self.console.append_entry(datetime.now().strftime("%H:%M:%S.%f")[:-3], level, message)
+        if level in {"ERROR", "CRITICAL"} and self.console_panel.isHidden():
+            self._unseen_errors += 1
+            self.error_badge.setText(str(self._unseen_errors))
+            self.error_badge.show()
+
+    def _copy_log(self) -> None:
+        QApplication.clipboard().setText(self.console.toPlainText())
+
+    def _clear_log(self) -> None:
+        self.console.clear()
+        self._unseen_errors = 0
+        self.error_badge.hide()
+
+    def _save_log(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出日志", f"daplink-{datetime.now():%Y%m%d-%H%M%S}.log", "日志 (*.log *.txt)"
+        )
+        if not path:
+            return
+        try:
+            Path(path).write_text(self.console.toPlainText(), encoding="utf-8")
+        except OSError as exc:
+            self._append_log("ERROR", f"导出日志失败：{exc}")
+        else:
+            self._append_log("INFO", f"日志已导出：{path}")
+
+    # --- state shown everywhere ---------------------------------------------------------------
+
+    def _update_enabled(self) -> None:
+        free = self._flow is None and not self._confirming
+        idle = free and self.client.ready and not self.client.busy
+        connected = self.connected
+        capabilities = set(self._device.get("capabilities", [])) if connected else None
+
+        def allowed(capability: str) -> bool:
+            # Before connecting the capabilities are unknown; the flow connects and the worker checks.
+            return idle and (capabilities is None or capability in capabilities)
+
+        self.connection.set_inputs_enabled(free and not connected)
+        self.connection.refresh_button.setEnabled(idle and not connected)
+        self.connection.connect_button.setEnabled(idle)
+        has_image = self._image is not None
+        self.program.program_button.setEnabled(allowed("program") and has_image)
+        self.program.verify_button.setEnabled(allowed("verify") and has_image)
+        self.program.set_inputs_enabled(free)
+        self.memory.read_button.setEnabled(allowed("read"))
+        self.memory.write_button.setEnabled(allowed("write"))
+        self.memory.set_result_actions_enabled(free)
+        self.erase.erase_range_button.setEnabled(allowed("erase_range"))
+        self.erase.erase_all_button.setEnabled(allowed("erase_all"))
+        controls = idle and connected and "control" in (capabilities or set())
+        for control in self.device.controls:
+            control.setEnabled(controls)
+        self.device.refresh_button.setEnabled(idle and connected)
+        self.device.connect_button.setEnabled(idle)
+        self.load_action.setEnabled(free and not connected)
+        self._refresh_status()
+        self._update_task_area()
+        self._update_hint()
+
+    def _refresh_status(self) -> None:
+        running = self.client.process.state() != QProcess.ProcessState.NotRunning
+        if not self.client.ready:
+            level, text, tip = ("neutral", "后端启动中…", "") if running else ("danger", "后端已停止", "")
+        elif self.client.busy and self._command == "connect":
+            level, text, tip = "accent", "正在连接…", ""
+        elif self.connected:
+            state, level = state_label(self._device.get("state", ""))
+            text = f"{self._device.get('target', '目标')} · {state}"
+            tip = f"探针 {self._device.get('probe_id', '')}\n{self._device.get('backend', '')}"
+        elif missing := self.connection.missing_probe_id():
+            level, text = "warning", "指定探针未找到"
+            tip = f"未找到 {missing}。请重新连接它并刷新，或在探针列表中手动选择其它设备。"
+        elif self.connection.probe_count():
+            level, text, tip = "neutral", "未连接", ""
+        else:
+            level, text, tip = "warning", "未发现探针", NO_PROBE_HINT
+        self.connection.set_state(level, text, self.connected, tip)
+        backend = "模拟后端" if self.demo else "pyOCD 后端"
+        status = "就绪" if self.client.ready else "启动中" if running else "已停止"
+        self.backend_label.setText(f"{backend} · {status}")
+        self.restart_button.setVisible(not self.client.ready and not running)
+
+    def _update_hint(self) -> None:
+        image = self._image
+        if not self.program.path():
+            text = "选择固件后即可烧录。"
+        elif image is None:
+            failed = self.program.detail.currentIndex() == 1
+            text = "固件无法解析，请先处理上方的问题。" if failed else "正在解析固件…"
+        elif not self.client.ready:
+            text = "后端未就绪，请稍候；如果已停止，可以在状态栏重启后端。"
+        else:
+            after = "校验后复位运行" if self.program.run_after.isChecked() else "校验后保持暂停"
+            work = f"写入 {len(image['segments'])} 段共 {human_size(image['size'])}，{after}"
+            if self.connected:
+                text = f"将向 {self._device.get('target', '目标')} {work}。按 F5 开始。"
+            elif self.connection.missing_probe_id():
+                text = "指定探针未连接。请重新连接并刷新，或手动选择其它探针；不会自动切换设备。"
+            elif self.connection.probe_count():
+                config = self.connection.raw_config()
+                text = f"将自动连接 {config['target']}（{frequency_text(config['frequency'])}），{work}。按 F5 开始。"
+            else:
+                text = "未发现探针。接好 DAPLink 后按 F5，会先重新查找探针。"
+        self.program.set_hint(text)
+
+    def _update_task_area(self) -> None:
+        active = self._flow is not None or self.client.busy
+        # A flash shows its own progress above the button; repeat it here only on other pages.
+        inline = self._flow is not None and self._flow.origin == "program" and self.pages.currentIndex() == 0
+        for widget in (self.task_progress, self.task_time, self.task_cancel):
+            widget.setVisible(active and not inline)
+        self.task_cancel.setEnabled(active and not (self._flow and self._flow.cancelled))
+        if active:
+            self._done_timer.stop()
+        self.task_label.setVisible(not inline and (active or bool(self.task_label.text())))
+
+    def _set_phase(self, text: str, value: int | None) -> None:
+        self.task_label.setText(text)
+        if value is None:
+            self.task_progress.setRange(0, 0)
+        else:
+            self.task_progress.setRange(0, 100)
+            self.task_progress.setValue(value)
+        if self._flow and self._flow.origin == "program":
+            self.program.set_progress(text, value)
+
+    def _show_done(self, text: str) -> None:
+        self.task_label.setText(text)
+        self._done_timer.start()
+        self._update_task_area()
+
+    def _clear_done(self) -> None:
+        if self._flow is None and not self.client.busy:
+            self.task_label.setText("")
+            self._update_task_area()
+
+    def _tick_elapsed(self) -> None:
+        if self._flow is None:
+            return
+        seconds = self._flow.seconds()
+        self.task_time.setText(f"{seconds:.1f} s")
+        if self._flow.origin == "program":
+            self.program.set_elapsed(seconds)
+
+    # --- flows --------------------------------------------------------------------------------
+
+    def _start_flow(self, kind: str, origin: str) -> Flow | None:
+        if self._flow is not None or self._confirming or not self.client.ready or self.client.busy:
+            return None
+        self._flow = Flow(kind, origin)
+        self._flow.timer.start()
+        self._page(origin).clear_banner()
+        if origin == "program":
+            self.program.set_busy(True)
+        self.task_time.setText("0.0 s")
+        self._tick.start()
         self._update_enabled()
+        return self._flow
+
+    def _finish(self, level: str | None = None, title: str = "", body: str = "", done: str = "") -> None:
+        flow, self._flow = self._flow, None
+        self._tick.stop()
+        if flow is None:
+            return
+        if flow.origin == "program":
+            self.program.set_busy(False)
+        if level:
+            self._page(flow.origin).show_banner(level, title, body)
+        self._show_done(f"{done or title or '完成'} · {flow.seconds():.1f} s")
+        self._update_enabled()
+
+    def _with_connection(self, then: Callable[[], None]) -> None:
+        """Run ``then`` once connected, finding the probe and connecting first if needed."""
+        if self.connected:
+            then()
+            return
+        self._flow.then = then
+        if self.connection.probe_count():
+            self._connect_now()
+        else:
+            self._submit("discover")
+
+    def _connect_now(self) -> None:
+        try:
+            config = self.connection.config()
+        except ToolError as exc:
+            self._finish("error", "无法连接", str(exc))
+            return
+        self._submit("connect", config.to_dict())
+
+    def _submit(self, command: str, params: dict | None = None) -> bool:
+        self._command = command
+        if not self.client.submit(command, params or {}):
+            if self._flow is not None:
+                self._finish("error", "后端未就绪", "后端正忙或已经停止，请稍后重试。")
+            return False
+        kind = self._flow.kind if self._flow else ""
+        if command == "prepare":
+            phase = PREPARE_PHASES.get(kind, "检查擦除范围…")
+        elif command == "execute":
+            phase = EXECUTE_PHASES.get((self._plan or {}).get("kind", ""), "执行中…")
+        else:
+            phase = PHASES.get(command, "执行中…")
+        self._set_phase(phase, None)
+        self._append_log("DEBUG", f"→ {command}")
+        self._update_enabled()
+        return True
+
+    def _cancel(self) -> None:
+        if self._flow is None and not self.client.busy:
+            return
+        if self._flow is not None:
+            self._flow.cancelled = True
+        if self.client.busy:
+            self.client.cancel()
+        self._set_phase("正在取消…", None)
+        self.program.cancel_button.setEnabled(False)
+        self._update_task_area()
+
+    def _flash(self) -> None:
+        if not self.program.program_button.isEnabled():
+            return
+        try:
+            params = self.program.params()
+        except ToolError as exc:
+            self.program.show_banner("error", "无法烧录", str(exc))
+            return
+        if self._start_flow("program", "program"):
+            self._with_connection(lambda: self._submit("prepare", params))
+
+    def _flash_shortcut(self) -> None:
+        self._navigate(0)
+        self._flash()
+
+    def _open_shortcut(self) -> None:
+        self._navigate(0)
+        if self._flow is None:
+            self.program.choose_file()
+
+    def _verify(self) -> None:
+        try:
+            params = self.program.params()
+        except ToolError as exc:
+            self.program.show_banner("error", "无法校验", str(exc))
+            return
+        if self._start_flow("verify", "program"):
+            self._with_connection(lambda: self._submit("verify", params))
+
+    def _read(self) -> None:
+        try:
+            params = self.memory.read_params()
+        except ToolError as exc:
+            self.memory.show_banner("error", "读取参数无效", str(exc))
+            return
+        if self._start_flow("read", "memory"):
+            self._with_connection(lambda: self._submit("read", params))
+
+    def _write(self) -> None:
+        try:
+            params = self.memory.write_params()
+        except ToolError as exc:
+            self.memory.show_banner("error", "写入参数无效", str(exc))
+            return
+        if self._start_flow("write", "memory"):
+            self._with_connection(lambda: self._submit("prepare", params))
+
+    def _erase_range(self) -> None:
+        try:
+            params = self.erase.range_params()
+        except ToolError as exc:
+            self.erase.show_banner("error", "擦除范围无效", str(exc))
+            return
+        if self._start_flow("erase_range", "erase"):
+            self._with_connection(lambda: self._submit("prepare", params))
+
+    def _erase_all(self) -> None:
+        if self._start_flow("erase_all", "erase"):
+            self._with_connection(lambda: self._submit("prepare", {"kind": "erase_all"}))
+
+    def _connect_clicked(self) -> None:
+        if self._start_flow("connect", self._current_page()):
+            self._with_connection(lambda: self._finish(done="已连接"))
+
+    def _disconnect(self) -> None:
+        if self._start_flow("disconnect", self._current_page()):
+            self._submit("disconnect")
+
+    def _refresh_probes(self) -> None:
+        if self._start_flow("discover", self._current_page()):
+            self._submit("discover")
+
+    def _refresh_info(self) -> None:
+        if self._start_flow("info", "device"):
+            self._submit("info")
+
+    def _control(self, action: str) -> None:
+        if self._start_flow("control", "device"):
+            self._submit("control", {"action": action})
+
+    def _restart_backend(self) -> None:
+        self._append_log("INFO", "正在重启后端…")
+        self.client.start()
+        self._update_enabled()
+
+    # --- worker events ------------------------------------------------------------------------
+
+    def _ready_changed(self, ready: bool) -> None:
         if ready:
             self._append_log("INFO", "后端已就绪")
-            self.request("discover", {})
+            self._submit("discover")
         else:
-            self.phase.setText("后端已停止，可点击重启后端")
+            self._append_log("WARNING", "后端已停止。可以在状态栏点击「重启后端」。")
+        self._update_enabled()
 
-    def _connection_changed(self, connected: bool):
+    def _connection_changed(self, connected: bool) -> None:
+        if connected == self.connected:
+            return
         self.connected = connected
         if not connected:
-            self.status.setText("未连接" + (" · 模拟模式" if self.client.demo else ""))
-            self._device_info = {}
-            self.device.detail.setText("未连接目标设备。")
-            self.device.regions.setRowCount(0)
+            self._device = {}
+            self.device.show_disconnected()
+            self._apply_known_regions()
         self._update_enabled()
 
-    def _busy_changed(self, busy: bool):
-        if busy:
-            self.progress.setRange(0, 0)
-            self.phase.setText("正在执行…")
-        else:
-            self.progress.setRange(0, 100)
+    def _progress(self, phase: str, value: int) -> None:
+        flow = self._flow
+        if flow and flow.kind == "program" and phase in PROGRAM_WEIGHTS:
+            start, span = PROGRAM_WEIGHTS[phase]
+            value = start + value * span // 100
+        self._set_phase(phase, value)
+
+    def _result(self, command: str, data: dict) -> None:
+        handlers = {
+            "discover": self._on_discover,
+            "connect": self._on_connect,
+            "disconnect": self._on_disconnect,
+            "info": self._on_info,
+            "prepare": self._on_prepare,
+            "discard": self._on_discard,
+            "execute": self._on_execute,
+            "verify": self._on_verify,
+            "read": self._on_read,
+            "control": self._on_control,
+        }
+        handler = handlers.get(command)
+        if handler:
+            handler(data)
         self._update_enabled()
 
-    def _update_enabled(self):
-        available = self.client.ready and not self.client.busy and not self._confirming
-        connected = available and self.connected
-        for item in self.connection.inputs:
-            item.setEnabled(available and not self.connected)
-        self.connection.refresh.setEnabled(available and not self.connected)
-        self.connection.connect_button.setEnabled(
-            available and not self.connected and self.connection.probe.count() > 0
-        )
-        self.connection.disconnect_button.setEnabled(connected)
-        self.connection.connect_button.setVisible(not self.connected)
-        self.connection.disconnect_button.setVisible(self.connected)
-        self.load_button.setEnabled(available and not self.connected)
-        self.save_button.setEnabled(available)
-        self.restart.setEnabled(not self.client.ready and not self.client.busy)
-        self.restart.setVisible(not self.client.ready)
-        self.cancel.setEnabled(self.client.busy)
-        self.cancel.setVisible(self.client.busy)
-        for page in [self.program, self.memory, self.erase, self.device]:
-            page.setEnabled(available)
-        self.program.action_bar.setEnabled(available)
-        capabilities = set(self._device_info.get("capabilities", []))
-        for item, capability in [
-            (self.program.program, "program"),
-            (self.program.verify, "verify"),
-            (self.memory.read, "read"),
-            (self.memory.write, "write"),
-            (self.erase.erase_range, "erase_range"),
-            (self.erase.erase_all, "erase_all"),
-            *[(control, "control") for control in self.device.controls],
-        ]:
-            item.setEnabled(connected and capability in capabilities)
-        self.device.refresh.setEnabled(connected)
-        self.memory.export.setEnabled(available and bool(self.memory.model.raw))
-
-    def _connect_device(self):
-        try:
-            self.request("connect", self.connection.config().to_dict())
-        except (ToolError, ValueError, TypeError) as exc:
-            self._show_error(str(exc))
-
-    def request(self, command: str, params: dict):
-        if self.client.busy or not self.client.ready or self._confirming:
-            return
-        try:
-            source = params.get("source")
-            if source == "program":
-                params = self.program.params()
-            elif source == "memory":
-                params = self.memory.write_params()
-            elif source == "erase_range":
-                params = {
-                    "kind": "erase_range",
-                    "address": number(self.erase.address.text(), "擦除地址"),
-                    "length": number(self.erase.length.text(), "擦除长度"),
-                }
-            elif command == "read":
-                params = {
-                    "address": number(self.memory.address.text(), "读取地址"),
-                    "length": number(self.memory.length.text(), "读取长度"),
-                }
-            if self.client.submit(command, params):
-                self._append_log("INFO", f"开始任务：{command}")
-        except (ToolError, ValueError, TypeError) as exc:
-            self._show_error(str(exc))
-
-    def _progress(self, phase: str, value: int):
-        self.phase.setText(phase)
-        self.progress.setRange(0, 100)
-        self.progress.setValue(value)
-
-    def _result(self, command: str, data: dict):
-        self.progress.setValue(100)
-        self.phase.setText(f"完成 · {data.get('elapsed', 0):.2f} s")
-        if command == "discover":
-            self.phase.setText("就绪 · 等待操作")
-            self.progress.setValue(0)
-            self.connection.set_discovery(data["probes"], data["targets"])
-            self._append_log("INFO", f"发现 {len(data['probes'])} 个 CMSIS-DAP 探针")
-            if not self._restored_settings:
-                self._restored_settings = True
-                if self._startup_profile:
-                    self._load_profile(self._startup_profile)
-                elif Path(self._settings_path).exists():
-                    self._load_profile(self._settings_path)
-        elif command in {"connect", "info"}:
-            self._device_info = data
-            self.device.show_info(data)
-            self._show_state(data["state"])
-            self._append_log("INFO", f"{data['target']} · {data['backend']} · {data['state']}")
-        elif command == "inspect":
-            self.phase.setText(f"镜像已解析 · {data.get('elapsed', 0):.2f} s")
-            self.program.show_summary(data)
-            self._append_log("INFO", f"镜像解析完成：{data['name']}，{data['size']:,} 字节")
-        elif command == "prepare":
-            if data["kind"] == "program":
-                self.program.show_summary(data)
-                self._append_log("INFO", f"固件检查通过：{data['name']}，{data['size']:,} 字节，开始烧录")
-                self.request("execute", {"token": data["token"]})
+    def _on_discover(self, data: dict) -> None:
+        probes = data.get("probes", [])
+        self.connection.set_discovery(probes, data.get("targets", []))
+        if len(probes) != self._probe_count:
+            self._probe_count = len(probes)
+            if probes:
+                self._append_log("INFO", f"发现 {len(probes)} 个 CMSIS-DAP 探针")
             else:
-                self._confirm_plan(data)
-        elif command == "read":
-            raw = base64.b64decode(data["data"], validate=True)
-            self.memory.model.set_data(data["address"], raw)
-            self.memory.read_summary.setText(
-                f"0x{data['address']:08X} 起，共 {len(raw):,} 字节 · "
-                f"表格最多预览前 64 KiB\nSHA256：{data['sha256']}"
-            )
-            self._append_log("INFO", f"读取完成：0x{data['address']:08X}，{len(raw):,} 字节")
-        else:
-            if data.get("message"):
-                self._append_log("WARNING" if data.get("warning") else "INFO", data["message"])
-            if data.get("state"):
-                self._show_state(data["state"])
-            if data.get("warning"):
-                QMessageBox.warning(self, "操作完成但状态未确认", data["message"])
-        self._update_enabled()
-
-    def _show_state(self, state: str):
-        if not self.connected:
+                self._append_log("WARNING", "未发现 CMSIS-DAP 探针")
+        flow = self._flow
+        if flow is None:  # The automatic search when the backend starts.
+            self._show_done(f"发现 {len(probes)} 个探针" if probes else "未发现探针")
             return
-        info = self._device_info
-        self.status.setText(
-            f"已连接 · {info.get('target', '')} · {state} · "
-            f"{self.connection.frequency.currentText()}" + (" · 模拟模式" if self.client.demo else "")
-        )
-        if info:
-            info["state"] = state
-            self.device.show_info(info)
+        if flow.then is not None:
+            if flow.cancelled:
+                self._finish("warning", "已取消", "没有执行任何操作。")
+            elif probes:
+                self._connect_now()
+            else:
+                self._finish("error", "未发现探针", NO_PROBE_HINT)
+        elif probes:
+            self._finish(done=f"发现 {len(probes)} 个探针")
+        else:
+            self._finish("warning", "未发现探针", NO_PROBE_HINT)
 
-    def _confirm_plan(self, plan: dict):
-        self._confirming = True
-        self._update_enabled()
+    def _on_connect(self, data: dict) -> None:
+        self._set_device(data)
+        state, _ = state_label(data.get("state", ""))
+        self._append_log("INFO", f"已连接 {data.get('target', '')} · {data.get('backend', '')} · {state}")
+        flow = self._flow
+        if flow is None:
+            return
+        then, flow.then = flow.then, None
+        if flow.cancelled:
+            self._finish("warning", "已取消", "目标已连接，没有执行后续操作。")
+        elif then is not None:
+            then()
+        else:
+            self._finish(done="已连接")
+
+    def _on_disconnect(self, data: dict) -> None:
+        self._append_log("INFO", "已断开目标，探针已释放")
+        self._finish(done="已断开")
+
+    def _on_info(self, data: dict) -> None:
+        self._set_device(data)
+        self._finish(done="状态已刷新")
+
+    def _on_prepare(self, plan: dict) -> None:
+        self._plan = plan
+        flow = self._flow
+        if flow is None:
+            return
+        if flow.cancelled:
+            self._submit("discard")
+        elif plan["kind"] == "program":
+            self._append_log(
+                "INFO", f"固件检查通过：{plan['name']}，{len(plan['segments'])} 段，{plan['size']:,} 字节"
+            )
+            self._submit("execute", {"token": plan["token"]})
+        else:
+            # Leave the worker's signal handler before opening a modal dialog.
+            self._confirming = True
+            QTimer.singleShot(0, lambda: self._confirm(flow, plan))
+
+    def _confirm(self, flow: Flow, plan: dict) -> None:
         try:
             confirmed = self.confirm_plan(plan)
         finally:
             self._confirming = False
-            self._update_enabled()
-        if confirmed:
-            self.request("execute", {"token": plan["token"]})
+        if self._flow is not flow:
+            return
+        if confirmed and not flow.cancelled:
+            self._submit("execute", {"token": plan["token"]})
         else:
-            self.request("discard", {})
-            self._append_log("INFO", "已放弃操作预览，未写入或擦除")
+            self._append_log("INFO", "已放弃操作，没有写入或擦除任何数据")
+            self._submit("discard")
 
     def confirm_plan(self, plan: dict) -> bool:
-        """Review actual ranges, not only the original unaligned user request."""
-        titles = {
-            "program": "确认烧录",
-            "write": "确认按地址写入",
-            "erase_range": "确认范围擦除",
-            "erase_all": "确认全片擦除",
-        }
-        dialog = QDialog(self)
-        dialog.setWindowTitle(titles[plan["kind"]])
-        dialog.resize(720, 500)
-        layout = QVBoxLayout(dialog)
-        layout.addWidget(
-            QLabel(
-                f"目标：{self._device_info.get('target', '')}\n探针：{self._device_info.get('probe_id', '')}"
-            )
-        )
-        lines = []
-        if "segments" in plan:
-            lines.extend(
-                [
-                    f"文件 / 数据：{plan['name']}",
-                    f"写入：{plan['size']:,} 字节",
-                    f"SHA256：{plan['sha256']}",
-                    "",
-                    "写入地址段：",
-                ]
-            )
-            lines.extend(self._format_ranges(plan["segments"]))
-            lines += ["", "写入后执行逐字节读回校验。"]
-        if plan.get("erase_ranges"):
-            lines += ["", f"实际涉及擦除范围（{plan['erase_bytes']:,} 字节）："]
-            lines.extend(self._format_ranges(plan["erase_ranges"]))
-        if plan["kind"] in {"program", "write"}:
-            if plan.get("memory_kind") == "flash":
-                lines += [
-                    "",
-                    "未覆盖字节："
-                    + ("先读取并在擦写后恢复" if plan["preserve"] else "可能被擦为 0xFF，不保留"),
-                ]
-            lines += ["完成后：" + ("复位运行" if plan["run_after"] else "保持暂停")]
-            if plan.get("reset_before"):
-                lines += ["写入前：复位并暂停目标"]
+        """Review the real, aligned ranges, not only what was typed."""
+        return PlanDialog(plan, self._device, self.demo, self).exec() == QDialog.DialogCode.Accepted
+
+    def _on_discard(self, data: dict) -> None:
+        flow = self._flow
+        if flow is not None and flow.cancelled:
+            self._finish("warning", "已取消", "没有写入或擦除任何数据。")
         else:
-            lines += ["", "上述范围内的数据会被删除，擦除后保持暂停。"]
-            if plan["kind"] == "erase_range":
-                lines += ["未对齐的地址范围已扩展到完整擦除块，请核对边界。"]
-            else:
-                lines += ["配置区的实际影响由芯片算法决定。此操作不是 Recover 解锁。"]
-        lines += ["", "写入/擦除开始后取消可能留下不完整内容。"]
-        details = QPlainTextEdit("\n".join(lines))
-        details.setReadOnly(True)
-        layout.addWidget(details, 1)
-        if self.client.demo:
-            layout.addWidget(description("当前为模拟模式，本操作不访问硬件。"))
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
-        )
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("确认执行")
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setDefault(True)
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        layout.addWidget(buttons)
-        return dialog.exec() == QDialog.DialogCode.Accepted
+            self._finish(done="已放弃，没有写入")
+
+    def _on_execute(self, data: dict) -> None:
+        plan = self._plan or {}
+        kind = plan.get("kind", "")
+        if data.get("warning"):
+            self._set_state("状态待确认")
+        elif data.get("state"):
+            self._set_state(data["state"])
+        elif kind == "program":
+            self._set_state("状态待确认")
+        seconds = self._flow.seconds() if self._flow else 0.0
+        level = "warning" if data.get("warning") else "success"
+        if kind == "program":
+            self._last_flash = {
+                "sha256": plan.get("sha256", ""),
+                "name": plan.get("name", ""),
+                "time": datetime.now().isoformat(timespec="seconds"),
+                "target": self._device.get("target", ""),
+            }
+            self._update_file_state()
+            title = "烧录完成，校验通过"
+            state = str(data.get("state") or "").upper()
+            after = {
+                "RUNNING": "目标运行中",
+                "HALTED": "目标已暂停",
+                "SLEEPING": "目标处于睡眠",
+                "RESET": "目标仍处于复位状态",
+                "LOCKUP": "目标锁死",
+            }.get(state, "目标状态未确认")
+            if plan.get("run_after"):
+                if state == "RUNNING":
+                    after = "已复位运行"
+                elif state == "SLEEPING":
+                    after = "已复位，目标处于睡眠"
+                else:
+                    level = "warning"
+                    title = "烧录校验通过，运行状态需确认"
+            body = (
+                f"{plan.get('name', '')} · {len(plan.get('segments', []))} 段 · "
+                f"{human_size(plan.get('size', 0))} · 用时 {seconds:.1f} s · {after}"
+            )
+        elif kind == "write":
+            first = plan.get("segments", [{}])[0]
+            title = "写入完成，校验通过"
+            body = f"{range_text(first.get('address', 0), plan.get('size', 1))} · {plan.get('size', 0):,} 字节 · 目标保持暂停"
+        else:
+            title = "擦除完成"
+            body = f"已擦除并读回查空 {human_size(plan.get('erase_bytes', 0))} · 目标保持暂停"
+        if data.get("warning"):
+            title, body = "校验通过，但复位后的状态未确认", data.get("message", "")
+        self._append_log("SUCCESS" if level == "success" else "WARNING", f"{title}：{body}")
+        self._finish(level, title, body)
+
+    def _on_verify(self, data: dict) -> None:
+        body = f"目标内容与 {data['name']} 逐字节一致：{len(data['segments'])} 段，{human_size(data['size'])}"
+        self._append_log("SUCCESS", f"校验通过：{data['name']}")
+        self._finish("success", "校验通过", body)
+
+    def _on_read(self, data: dict) -> None:
+        raw = base64.b64decode(data["data"], validate=True)
+        self.memory.show_data(data["address"], raw, data["sha256"])
+        self._append_log("INFO", f"读取 {range_text(data['address'], len(raw))}，{len(raw):,} 字节")
+        self._finish(done=f"读取完成 · {human_size(len(raw))}")
+
+    def _on_control(self, data: dict) -> None:
+        state = data.get("state", "")
+        self._set_state(state)
+        text = CONTROL_TEXT.get(data.get("action", ""), "操作")
+        self._append_log("INFO", f"{text}完成，目标{state_label(state)[0]}")
+        self._finish(done=f"{text}完成")
+
+    def _failed(self, command: str, message: str, cancelled: bool) -> None:
+        if command in {"execute", "control"}:
+            self._set_state("状态待确认")
+        self._append_log("WARNING" if cancelled else "ERROR", message)
+        if self._flow is None:
+            if command == "discover":
+                self._page(self._current_page()).show_banner("error", FAILURES[command], message)
+            self._show_done(FAILURES.get(command, "操作失败"))
+            self._update_enabled()
+            return
+        if cancelled:
+            self._finish("warning", "已取消", message)
+        elif command == "execute":
+            self._finish(
+                "error", EXECUTE_FAILURES.get((self._plan or {}).get("kind", ""), "执行失败"), message
+            )
+        else:
+            self._finish("error", FAILURES.get(command, "操作失败"), message)
+
+    # --- device data --------------------------------------------------------------------------
+
+    def _set_device(self, info: dict) -> None:
+        self._device = dict(info)
+        regions = list(info.get("regions", []))
+        target = self.connection.target.currentText().strip()
+        if target and regions:
+            self._known_regions[target] = regions
+        self._apply_regions(regions)
+        self.device.show_info(info)
+
+    def _set_state(self, state: str) -> None:
+        if self.connected and self._device:
+            self._device["state"] = state
+            self.device.set_state(state)
+            self._refresh_status()
+
+    def _apply_regions(self, regions: list) -> None:
+        for page in (self.program, self.memory, self.erase):
+            page.set_regions(regions)
+
+    def _apply_known_regions(self) -> None:
+        # The memory map of a target seen before lets previews show regions before connecting.
+        if not self.connected:
+            regions = self._known_regions.get(self.connection.target.currentText().strip(), [])
+            self._apply_regions(regions if isinstance(regions, list) else [])
+
+    # --- firmware file ------------------------------------------------------------------------
+
+    def _choose_firmware(self, path: str) -> None:
+        if self._flow is not None:
+            return
+        path = os.path.normpath(path)
+        if path != self.program.path():
+            self.program.clear_banner()  # The last result belongs to the previous file.
+        self._set_firmware(path)
+        self._add_recent(path)
+        self._append_log("INFO", f"已选择固件：{path}")
+
+    def _set_firmware(self, path: str) -> None:
+        self._inspect_timer.stop()
+        self.program.set_path(path)
+        self._image = None
+        self._inspect_token = -1
+        self._file_signature = None
+        self._file_updated = None
+        self._watch(path)
+        if path:
+            self._inspect()
+        self._update_enabled()
+
+    def _watch(self, path: str) -> None:
+        watched = self.watcher.files() + self.watcher.directories()
+        if watched:
+            self.watcher.removePaths(watched)
+        if path and os.path.exists(path):
+            # Build tools often replace the file, which drops a file watch; the folder watch stays.
+            self.watcher.addPaths([path, os.path.dirname(path) or "."])
 
     @staticmethod
-    def _format_ranges(ranges: list[dict]) -> list[str]:
-        return [
-            f"  0x{r['address']:08X} — 0x{r['address'] + r['length'] - 1:08X}   ({r['length']:,} 字节)"
-            for r in ranges
-        ]
+    def _signature(path: str):
+        try:
+            stat = os.stat(path)
+        except OSError:
+            return None
+        return stat.st_mtime_ns, stat.st_size
 
-    def _failed(self, command: str, message: str, cancelled: bool):
-        self.progress.setValue(0)
-        self.phase.setText("已取消" if cancelled else "任务失败")
-        if command in {"execute", "control"}:
-            self._show_state("状态待确认")
-        self._append_log("WARNING" if cancelled else "ERROR", message)
-        if not cancelled:
-            self._show_error(message, log=False)
+    def _base_changed(self) -> None:
+        if self.program.path() and self.program.is_bin():
+            if self._flow is None:
+                self.program.clear_banner()
+            self._image = None
+            self._update_enabled()
+            self._inspect_timer.start()
 
-    def _show_error(self, message: str, log=True):
-        if log:
-            self._append_log("ERROR", message)
-        QMessageBox.warning(self, "操作提示", message)
+    def _inspect(self, reason: str = "") -> None:
+        path = self.program.path()
+        if not path:
+            return
+        try:
+            base = self.program.base_address()
+        except ToolError as exc:
+            self._image = None
+            self._inspect_token = -1
+            self.program.show_image_error(str(exc))
+            self._update_enabled()
+            return
+        self._file_signature = self._signature(path)
+        self._inspect_reason = reason
+        self._inspect_token = self.inspector.inspect(path, base)
+        self.program.show_inspecting()
 
-    def _append_log(self, level: str, message: str):
-        timestamp = datetime.now().strftime("%H:%M:%S.%f")[:-3]
-        self.log_view.appendPlainText(f"{timestamp} [{level}] {message}")
-        first_line = message.splitlines()[0] if message else ""
-        self.log_summary.setText(first_line[:60] + ("…" if len(first_line) > 60 else ""))
-        self.log_summary.setToolTip(message)
-        if level == "ERROR":
-            self.log_toggle.setChecked(True)
-            self._toggle_log()
+    def _check_file(self) -> None:
+        path = self.program.path()
+        if not path:
+            return
+        if path not in self.watcher.files() and os.path.exists(path):
+            self.watcher.addPath(path)
+        signature = self._signature(path)
+        if signature == self._file_signature:
+            return
+        if signature is None:
+            self._file_signature = None
+            self._image = None
+            self._inspect_token = -1
+            self.program.show_image_error(f"找不到文件：{path}\n可能已被删除、移动，或正在重新生成。")
+            self._update_enabled()
+            return
+        self._file_updated = datetime.now()
+        self._inspect("changed")
+
+    def _inspected(self, token: int, summary: dict) -> None:
+        if token != self._inspect_token:
+            return
+        self._image = summary
+        self.program.show_image(summary)
+        if self._inspect_reason == "changed":
+            self._append_log("INFO", f"固件已更新：{summary['name']} · SHA256 {summary['sha256'][:16]}…")
+        self._update_file_state()
+        self._update_enabled()
+
+    def _inspect_failed(self, token: int, message: str) -> None:
+        if token != self._inspect_token:
+            return
+        self._image = None
+        self.program.show_image_error(message)
+        self._update_enabled()
+
+    def _update_file_state(self) -> None:
+        image, last = self._image, self._last_flash
+        if image and last and last.get("sha256") == image.get("sha256"):
+            try:
+                stamp = when(datetime.fromisoformat(str(last.get("time", ""))))
+            except ValueError:
+                stamp = ""
+            self.program.set_file_state(f"已于 {stamp} 烧录" if stamp else "已烧录", "success")
+        elif image and self._file_updated:
+            self.program.set_file_state(f"文件已更新 · {self._file_updated:%H:%M:%S}", "accent")
+        else:
+            self.program.set_file_state("", "neutral")
+
+    def _add_recent(self, path: str) -> None:
+        key = os.path.normcase(os.path.abspath(path))
+        others = [item for item in self._recent if os.path.normcase(os.path.abspath(item)) != key]
+        self._recent = [path, *others][:MAX_RECENT]
+        self.program.set_recent(self._recent)
+
+    def _clear_recent(self) -> None:
+        self._recent = [self.program.path()] if self.program.path() else []
+        self.program.set_recent(self._recent)
+
+    # --- files: memory export, profiles -------------------------------------------------------
+
+    def _export_memory(self) -> None:
+        model = self.memory.model
+        if not model.raw:
+            return
+        name = f"memory_{model.address:08X}_{len(model.raw):X}.bin"
+        path, _ = QFileDialog.getSaveFileName(self, "导出读取结果", name, "BIN 文件 (*.bin)")
+        if not path:
+            return
+        try:
+            Path(path).write_bytes(model.raw)
+        except OSError as exc:
+            self.memory.show_banner("error", "导出失败", str(exc))
+            return
+        self._append_log("INFO", f"已导出 {len(model.raw):,} 字节：{path}")
+        self.memory.show_banner("success", "已导出", f"{len(model.raw):,} 字节 → {path}")
 
     def _profile_data(self) -> dict:
         return {
             "connection": self.connection.raw_config(),
             "program": {
-                "path": self.program.path.text(),
+                "path": self.program.path(),
                 "base_address": self.program.base.text(),
                 "preserve": self.program.preserve.isChecked(),
                 "run_after": self.program.run_after.isChecked(),
                 "reset_before": self.program.reset_before.isChecked(),
             },
-            "memory": {"address": self.memory.address.text(), "length": self.memory.length.text()},
+            "memory": {
+                "address": self.memory.address.text(),
+                "length": self.memory.length.text(),
+                "write_address": self.memory.write_address.text(),
+            },
             "erase": {"address": self.erase.address.text(), "length": self.erase.length.text()},
         }
 
-    def _load_profile(self, path: str):
-        try:
-            data = load_profile(path)
-            self.connection.apply_config(data.get("connection", {}))
-            program = data.get("program", {})
-            self.program.path.setText(str(program.get("path", "")))
-            self.program.base.setText(str(program.get("base_address", "0x00000000")))
-            self.program.preserve.setChecked(bool(program.get("preserve", True)))
-            self.program.run_after.setChecked(bool(program.get("run_after", True)))
-            self.program.reset_before.setChecked(bool(program.get("reset_before", True)))
-            for key, page in [("memory", self.memory), ("erase", self.erase)]:
-                values = data.get(key, {})
-                page.address.setText(str(values.get("address", "0x00000000")))
-                page.length.setText(str(values.get("length", "0x100" if key == "memory" else "0x1000")))
-            self._append_log("INFO", f"已加载配置：{path}（不会自动连接或执行操作）")
-        except (OSError, ValueError, TypeError, AttributeError, ToolError) as exc:
-            self._append_log("ERROR", f"加载配置失败：{exc}")
+    def _apply_profile(self, data: dict) -> None:
+        connection = data.get("connection") or {}
+        program = data.get("program") or {}
+        memory = data.get("memory") or {}
+        erase = data.get("erase") or {}
+        self.connection.apply_config(connection)
+        self.program.base.setText(str(program.get("base_address", "0x00000000")))
+        self.program.preserve.setChecked(bool(program.get("preserve", True)))
+        self.program.run_after.setChecked(bool(program.get("run_after", True)))
+        self.program.reset_before.setChecked(bool(program.get("reset_before", True)))
+        self.memory.address.setText(str(memory.get("address", "0x00000000")))
+        self.memory.length.setText(str(memory.get("length", "0x100")))
+        self.memory.write_address.setText(str(memory.get("write_address", "0x00000000")))
+        self.erase.address.setText(str(erase.get("address", "0x00000000")))
+        self.erase.length.setText(str(erase.get("length", "0x1000")))
+        path = str(program.get("path") or "")
+        if path != self.program.path():
+            self._set_firmware(path)
+        self._apply_known_regions()
 
-    def _load_profile_dialog(self):
-        path, _ = QFileDialog.getOpenFileName(self, "加载项目配置", "", "项目配置 (*.json)")
+    def _read_settings(self) -> tuple[dict, str]:
+        if not Path(self._settings_path).exists():
+            return {}, ""
+        try:
+            return load_profile(self._settings_path), ""
+        except (OSError, ValueError, ToolError) as exc:
+            return {}, f"读取界面设置失败，已使用默认值：{exc}"
+
+    def _restore(self, settings: dict, ui: dict) -> None:
+        recent = ui.get("recent")
+        self._recent = (
+            [item for item in recent if isinstance(item, str)][:MAX_RECENT]
+            if isinstance(recent, list)
+            else []
+        )
+        self.program.set_recent(self._recent)
+        last = ui.get("last_flash")
+        self._last_flash = last if isinstance(last, dict) else None
+        regions = ui.get("regions")
+        self._known_regions = regions if isinstance(regions, dict) else {}
+        try:
+            self._apply_profile(settings)
+        except (AttributeError, TypeError, ValueError) as exc:
+            self._append_log("WARNING", f"部分界面设置无效，已忽略：{exc}")
+        geometry = ui.get("geometry")
+        if isinstance(geometry, str):
+            self.restoreGeometry(QByteArray.fromBase64(geometry.encode("ascii")))
+        height = ui.get("console_height")
+        if isinstance(height, int) and height > 0:
+            self._console_height = height
+        if ui.get("console"):
+            QTimer.singleShot(0, lambda: self._set_console(True))
+        page = ui.get("page")
+        self._navigate(page if isinstance(page, int) and 0 <= page < len(PAGES) else 0)
+        if ui.get("memory_mode") in (0, 1):
+            self.memory.mode.setCurrentIndex(ui["memory_mode"])
+
+    def _settings_data(self) -> dict:
+        if not self.console_panel.isHidden():
+            self._console_height = self.console_panel.height()
+        data = self._profile_data()
+        data["ui"] = {
+            "theme": self._theme_mode,
+            "page": self.pages.currentIndex(),
+            "memory_mode": self.memory.mode.currentIndex(),
+            "recent": self._recent,
+            "console": not self.console_panel.isHidden(),
+            "console_height": self._console_height,
+            "geometry": self.saveGeometry().toBase64().data().decode("ascii"),
+            "last_flash": self._last_flash,
+            "regions": self._known_regions,
+        }
+        return data
+
+    def _save_settings(self) -> None:
+        try:
+            save_profile(self._settings_path, self._settings_data())
+        except OSError as exc:
+            self._append_log("WARNING", f"保存界面设置失败：{exc}")
+
+    def _load_profile(self, path: str) -> bool:
+        try:
+            self._apply_profile(load_profile(path))
+        except (OSError, ValueError, TypeError, AttributeError, ToolError) as exc:
+            self._append_log("ERROR", f"加载项目配置失败：{exc}")
+            self._page(self._current_page()).show_banner("error", "无法加载项目配置", str(exc))
+            return False
+        self._append_log("INFO", f"已加载项目配置：{path}（不会自动连接或执行操作）")
+        return True
+
+    def _load_profile_dialog(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "打开项目配置", "", "项目配置 (*.json)")
         if path:
             self._load_profile(path)
 
-    def _save_profile_dialog(self):
+    def _save_profile_dialog(self) -> None:
         path, _ = QFileDialog.getSaveFileName(
             self, "保存项目配置", "daplink-project.json", "项目配置 (*.json)"
         )
-        if path:
-            try:
-                save_profile(path, self._profile_data())
-                self._append_log("INFO", f"已保存配置：{path}")
-            except OSError as exc:
-                self._show_error(str(exc))
-
-    def _export_memory(self):
-        path, _ = QFileDialog.getSaveFileName(
-            self, "导出完整读取结果", f"memory_{self.memory.model.address:08X}.bin", "BIN 文件 (*.bin)"
-        )
-        if path:
-            try:
-                Path(path).write_bytes(self.memory.model.raw)
-                self._append_log("INFO", f"已导出 {len(self.memory.model.raw):,} 字节：{path}")
-            except OSError as exc:
-                self._show_error(str(exc))
-
-    def _save_log(self):
-        path, _ = QFileDialog.getSaveFileName(
-            self, "保存当前日志", "daplink-session.log", "日志 (*.log *.txt)"
-        )
-        if path:
-            try:
-                Path(path).write_text(self.log_view.toPlainText(), encoding="utf-8")
-            except OSError as exc:
-                self._show_error(str(exc))
-
-    def dragEnterEvent(self, event):
-        urls = event.mimeData().urls()
-        if (
-            not self.client.busy
-            and not self._confirming
-            and len(urls) == 1
-            and urls[0].isLocalFile()
-            and urls[0].toLocalFile().lower().endswith(FIRMWARE_SUFFIXES)
-        ):
-            event.acceptProposedAction()
-
-    def dropEvent(self, event):
-        if self.client.busy or self._confirming:
-            return
-        urls = event.mimeData().urls()
-        if len(urls) != 1 or not urls[0].isLocalFile():
-            return
-        path = urls[0].toLocalFile()
-        if not path.lower().endswith(FIRMWARE_SUFFIXES):
-            return
-        if self.navigation.currentRow() == 1 and path.lower().endswith(".bin"):
-            self.memory.file.setText(path)
-            self.memory.write_source.setCurrentIndex(1)
-            self.memory.tabs.setCurrentIndex(1)
-        else:
-            self.program.set_path(path)
-            self.navigation.setCurrentRow(0)
-        self._append_log("INFO", f"已选择文件：{path}（未执行写入）")
-        event.acceptProposedAction()
-
-    def closeEvent(self, event):
-        if self.client.busy or self._confirming:
-            self._show_error("任务正在执行。请先等待完成或点击取消任务，安全结束后再关闭窗口。")
-            event.ignore()
+        if not path:
             return
         try:
-            save_profile(self._settings_path, self._profile_data())
-        except OSError:
-            pass
-        if not self.client.shutdown():
-            self._show_error("后端仍在释放探针，请稍后再关闭。")
+            save_profile(path, self._profile_data())
+        except OSError as exc:
+            self._page(self._current_page()).show_banner("error", "保存项目配置失败", str(exc))
+            return
+        self._append_log("INFO", f"已保存项目配置：{path}")
+
+    def _about(self) -> None:
+        backend = "模拟（不访问硬件）" if self.demo else "pyOCD，在独立的后端进程中运行"
+        QMessageBox.about(
+            self,
+            "关于 DAPLink Tools",
+            f"<b>DAPLink Tools {__version__}</b><p>CMSIS-DAP 固件烧录与内存工具。</p>"
+            f"<p>后端：{backend}<br>界面设置：{html.escape(self._settings_path)}</p>",
+        )
+
+    # --- window events ------------------------------------------------------------------------
+
+    def _dropped_path(self, event) -> str | None:
+        urls = event.mimeData().urls()
+        if self._flow is not None or self._confirming or len(urls) != 1 or not urls[0].isLocalFile():
+            return None
+        path = native_path(urls[0].toLocalFile())
+        return path if path.lower().endswith(FIRMWARE_SUFFIXES) else None
+
+    def _drops_on_memory(self, path: str) -> bool:
+        return (
+            self.pages.currentIndex() == 1
+            and self.memory.mode.currentIndex() == 1
+            and path.lower().endswith(".bin")
+        )
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        path = self._dropped_path(event)
+        if path:
+            event.acceptProposedAction()
+            if not self._drops_on_memory(path):
+                self.program.set_drag_active(True)
+
+    def dragLeaveEvent(self, event) -> None:  # noqa: N802
+        self.program.set_drag_active(False)
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        self.program.set_drag_active(False)
+        path = self._dropped_path(event)
+        if not path:
+            return
+        if self._drops_on_memory(path):
+            self.memory.set_write_file(path)
+        else:
+            self._navigate(0)
+            self._choose_firmware(path)
+        event.acceptProposedAction()
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        if self.client.busy or self._flow is not None or self._confirming:
+            QMessageBox.information(
+                self, "任务进行中", "任务还在执行。请等它完成，或先取消并等它安全停止，再关闭窗口。"
+            )
             event.ignore()
             return
+        self._save_settings()
+        if not self.client.shutdown():
+            QMessageBox.information(self, "正在释放探针", "后端仍在释放探针，请稍后再关闭。")
+            event.ignore()
+            return
+        self.inspector.wait(2000)
         event.accept()

@@ -8,6 +8,14 @@ import uuid
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Signal
 
 
+def worker_command(demo: bool) -> tuple[str, list[str]]:
+    """Start the worker through the app entry point; a frozen build has no ``python -m``."""
+    flags = ["--worker", *(["--demo"] if demo else [])]
+    if getattr(sys, "frozen", False):
+        return sys.executable, flags
+    return sys.executable, ["-m", "daplink_tools", *flags]
+
+
 class WorkerClient(QObject):
     ready_changed = Signal(bool)
     busy_changed = Signal(bool)
@@ -43,7 +51,7 @@ class WorkerClient(QObject):
         self._stdout.clear()
         self._scan_offset = 0
         self._stderr_decoder.reset()
-        self.process.start(sys.executable, ["-m", "daplink_tools.worker", *(["--demo"] if self.demo else [])])
+        self.process.start(*worker_command(self.demo))
 
     def _write(self, data: dict) -> None:
         self.process.write((json.dumps(data, ensure_ascii=False) + "\n").encode("utf-8"))

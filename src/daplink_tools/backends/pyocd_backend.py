@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+import traceback
 from tempfile import TemporaryDirectory
 
 from daplink_tools.core.models import (
@@ -11,6 +12,35 @@ from daplink_tools.core.models import (
     Segment,
     ToolError,
 )
+
+# nRF54L series: pyOCD names both memories "flash"; show what they are.
+NRF54L_REGION_NAMES = {0x00000000: "RRAM", 0x00FFD000: "UICR"}
+
+
+def _align_up(value: int, alignment: int) -> int:
+    return (value + alignment - 1) // alignment * alignment
+
+
+def _buffers_fit(buffers: list[int], size: int, workspace: tuple[int, int], memory_map) -> bool:
+    """Every buffer lies wholly in RAM, outside the algorithm workspace, and apart from the others."""
+    spans = sorted((start, start + size) for start in buffers)
+    for start, end in spans:
+        ram = memory_map.get_region_for_address(start)
+        if ram is None or not ram.is_ram or end - 1 > ram.end:
+            return False
+        if start < workspace[1] and end > workspace[0]:
+            return False
+    return all(previous[1] <= current[0] for previous, current in zip(spans, spans[1:]))
+
+
+def _connect_failure(exc: Exception) -> str:
+    detail = str(exc) or type(exc).__name__
+    return (
+        f"无法连接目标：{detail}\n"
+        "请依次检查：SWDIO / SWCLK / GND 接线和目标供电；降低 SWD 时钟后重试；"
+        "探针是否正被 Keil、IDE 等其他调试软件占用。"
+        "芯片若已开启 APPROTECT 调试保护，本工具不会自动整片擦除解锁。"
+    )
 
 
 class PyOcdBackend:
@@ -71,12 +101,26 @@ class PyOcdBackend:
         session = Session(probes[0], auto_open=False, options=options)
         try:
             session.open()
-            self.session, self.config = session, config
+        except Exception as exc:
+            traceback.print_exc()  # stderr reaches the UI log as diagnostics
+            self._close_quietly(session)
+            raise ToolError(_connect_failure(exc)) from exc
+        except BaseException:
+            self._close_quietly(session)
+            raise
+        self.session, self.config = session, config
+        try:
             return self.info()
         except BaseException:
-            self.session, self.config = None, None
-            session.close()
+            self.disconnect()
             raise
+
+    @staticmethod
+    def _close_quietly(session) -> None:
+        try:
+            session.close()
+        except Exception:
+            pass
 
     def disconnect(self) -> None:
         session, self.session = self.session, None
@@ -97,10 +141,15 @@ class PyOcdBackend:
             if region.is_flash and region.alias is None and region.is_erasable and region.flash is not None
         ]
 
+    def _region_name(self, region) -> str:
+        if self.config and self.config.target.lower().startswith("nrf54l") and region.is_flash:
+            return NRF54L_REGION_NAMES.get(region.start, region.name)
+        return region.name
+
     def regions(self) -> list[Region]:
         return [
             Region(
-                region.name,
+                self._region_name(region),
                 region.start,
                 region.length,
                 "flash" if region.is_flash else "ram" if region.is_ram else "device",
@@ -123,6 +172,10 @@ class PyOcdBackend:
             "backend": f"pyOCD {pyocd.__version__}",
             "target": target.part_number,
             "probe_id": self.session.probe.unique_id,
+            "probe": self.session.probe.description,
+            "frequency": self.config.frequency,
+            "connect_mode": self.config.connect_mode,
+            "reset_type": self.config.reset_type,
             "state": target.get_state().name,
             "regions": [region.to_dict() for region in self.regions()],
             "capabilities": ["program", "verify", "read", "write", "erase_range", "erase_all", "control"],
@@ -140,7 +193,7 @@ class PyOcdBackend:
                 raise ToolError(f"无法确定 0x{address:08X} 的擦除块大小")
             if info.base_addr < region.start or info.base_addr + info.size > region.end + 1:
                 raise ToolError("擦除块跨越内存区域边界，当前算法不支持此操作")
-            units.append(EraseUnit(info.base_addr, info.size, region.name))
+            units.append(EraseUnit(info.base_addr, info.size, self._region_name(region)))
             address = info.base_addr + info.size
         return units
 
@@ -151,28 +204,48 @@ class PyOcdBackend:
         self.target.halt()
 
     def _prepare_flash(self, ctx: OperationContext) -> None:
-        """Avoid overlapping nRF54L15 double buffers without guessing a new RAM layout."""
-        if self.config.target != "nrf54l":
-            return
-        for region in self._flash_regions():
-            flash = region.flash
-            buffers = list(flash.page_buffers)
-            if len(buffers) < 2:
-                # pyOCD caches this flag in Flash.__init__; changing page_buffers
-                # alone does not update the builder's programming strategy.
-                flash.double_buffer_supported = False
+        """Give every flash algorithm page buffers it can really use.
+
+        pyOCD 0.45–0.47 place the nRF54L15 buffers 4 bytes apart (spaced by the algorithm's 4-byte
+        page, while pyOCD programs 4 KiB pages) and the nRF54LM20A buffers inside the algorithm stack.
+        With double buffering, loading the next page then overwrites the page still being written.
+        Such layouts move to page-aligned RAM after the algorithm workspace, as flash_daplink.bat did,
+        keeping double buffering when two buffers fit. Valid layouts are left untouched.
+        """
+        memory_map = self.target.memory_map
+        for region in memory_map.regions:
+            flash = getattr(region, "flash", None) if region.is_flash and region.alias is None else None
+            if flash is None or not flash.page_buffers:
                 continue
             size = region.page_size
-            if any(abs(b - a) < size for i, a in enumerate(buffers) for b in buffers[i + 1 :]):
-                first = buffers[0]
-                ram = self.target.memory_map.get_region_for_address(first)
-                algo_end = flash.flash_algo["load_address"] + len(flash.flash_algo["instructions"]) * 4
-                workspace_end = max(algo_end, flash.flash_algo.get("begin_stack", 0))
-                if ram is None or not ram.is_ram or first + size > ram.end + 1 or first < workspace_end:
-                    raise ToolError("nRF54L 页缓冲区无法安全容纳完整页，已阻止烧录")
-                flash.page_buffers = [first]
-                flash.double_buffer_supported = False
-                ctx.log("nRF54L 兼容处理：检测到重叠双页缓冲，改用单缓冲烧录")
+            algo = flash.flash_algo
+            workspace = (
+                algo["load_address"],
+                max(
+                    algo["load_address"] + len(algo["instructions"]) * 4,
+                    algo.get("begin_stack", 0),
+                    algo.get("static_base", 0),
+                ),
+            )
+            buffers = list(flash.page_buffers)
+            if _buffers_fit(buffers, size, workspace, memory_map):
+                # pyOCD caches this flag in Flash.__init__; keep it in step with the list.
+                flash.double_buffer_supported = len(buffers) > 1
+                continue
+            base = _align_up(max(buffers[0], workspace[1]), size)
+            for count in dict.fromkeys((len(buffers), 1)):
+                candidate = [base + index * size for index in range(count)]
+                if _buffers_fit(candidate, size, workspace, memory_map):
+                    flash.page_buffers = candidate
+                    flash.double_buffer_supported = count > 1
+                    layout = ", ".join(f"0x{address:08X}" for address in candidate)
+                    ctx.log(
+                        f"页缓冲兼容处理（{self._region_name(region)}）：原缓冲区相互重叠或占用算法栈，"
+                        f"改为 {layout}（{'双' if count > 1 else '单'}缓冲）"
+                    )
+                    break
+            else:
+                raise ToolError(f"{self._region_name(region)} 的烧写页缓冲区无法安全放入目标 RAM，已阻止烧录")
 
     def program(self, segments: tuple[Segment, ...], preserve: bool, ctx: OperationContext) -> None:
         from pyocd.flash.loader import MemoryLoader
@@ -201,15 +274,22 @@ class PyOcdBackend:
 
     def erase(self, units: list[EraseUnit], ctx: OperationContext) -> None:
         self.halt()
-        for index, unit in enumerate(units):
-            ctx.check_cancel()
-            flash = self.target.memory_map.get_region_for_address(unit.address).flash
-            try:
-                flash.init(flash.Operation.ERASE)
+        active = None  # Load and init the algorithm once per region, not once per sector.
+        try:
+            for index, unit in enumerate(units):
+                ctx.check_cancel()
+                flash = self.target.memory_map.get_region_for_address(unit.address).flash
+                if flash is not active:
+                    if active is not None:
+                        active.cleanup()
+                        active = None
+                    flash.init(flash.Operation.ERASE)
+                    active = flash
                 flash.erase_sector(unit.address)
-            finally:
-                flash.cleanup()
-            ctx.progress("擦除", (index + 1) / len(units))
+                ctx.progress("擦除", (index + 1) / len(units))
+        finally:
+            if active is not None:
+                active.cleanup()
         self.target.flush()
 
     def erase_chip(self, ctx: OperationContext) -> None:

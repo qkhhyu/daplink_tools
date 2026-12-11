@@ -14,11 +14,15 @@ import traceback
 from .core.models import Cancelled, OperationContext, ToolError
 from .core.service import OperationService
 
+# pyOCD warns "... is not in a secure state" when an nRF54L is *unlocked*, the normal development
+# state. Shown in the log it reads like a fault, so it is dropped (flash_daplink.bat did the same).
+LOG_NOISE = ("not in a secure state",)
 
-def main() -> int:
-    parser = argparse.ArgumentParser()
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="daplink-tools --worker")
     parser.add_argument("--demo", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
     output = sys.stdout
@@ -32,7 +36,9 @@ def main() -> int:
 
     class EventLogHandler(logging.Handler):
         def emit(self, record):
-            emit({"event": "log", "level": record.levelname, "message": record.getMessage()})
+            message = record.getMessage()
+            if not any(noise in message for noise in LOG_NOISE):
+                emit({"event": "log", "level": record.levelname, "message": message})
 
     logging.basicConfig(level=logging.WARNING, handlers=[EventLogHandler()], force=True)
     if args.demo:

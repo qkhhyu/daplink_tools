@@ -24,3 +24,34 @@ def test_worker_protocol_survives_bad_input_and_disconnects_cleanly():
     assert any(event.get("level") == "ERROR" for event in events)
     # Piped EOF cancels queued commands; the long-lived UI integration tests cover results.
     assert all(event["event"] in {"ready", "log", "result", "error"} for event in events)
+
+
+def test_app_entry_point_runs_the_worker_without_importing_qt():
+    """A packaged build starts the worker as `daplink-tools --worker`; Qt must stay out of it."""
+    code = (
+        "import sys\n"
+        "from daplink_tools.app import main\n"
+        "status = main(['--worker', '--demo'])\n"
+        "sys.stderr.write('qt-loaded' if any(n.startswith('PySide6') for n in sys.modules) else 'qt-free')\n"
+        "raise SystemExit(status)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        input=json.dumps({"id": "1", "command": "shutdown"}) + "\n",
+        capture_output=True,
+        encoding="utf-8",
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout.splitlines()[0])["event"] == "ready"
+    assert result.stderr.endswith("qt-free")
+
+
+def test_worker_command_targets_the_package_or_the_frozen_executable(monkeypatch):
+    from daplink_tools.ui import client
+
+    monkeypatch.delattr(client.sys, "frozen", raising=False)
+    assert client.worker_command(False) == (sys.executable, ["-m", "daplink_tools", "--worker"])
+    monkeypatch.setattr(client.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(client.sys, "executable", r"C:\Apps\daplink-tools.exe")
+    assert client.worker_command(True) == (r"C:\Apps\daplink-tools.exe", ["--worker", "--demo"])

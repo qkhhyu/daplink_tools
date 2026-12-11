@@ -1,175 +1,350 @@
+"""The connection bar, the four pages and the confirmation dialog.
+
+Pages collect input and show results. They never talk to the worker: MainWindow decides what
+runs, and in which order (for example connecting first when a page asks to read).
+"""
+
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
     QCheckBox,
     QComboBox,
+    QCompleter,
+    QDialog,
     QFileDialog,
-    QFormLayout,
     QFrame,
     QGridLayout,
-    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMenu,
     QPlainTextEdit,
-    QPushButton,
+    QProgressBar,
+    QScrollArea,
     QSizePolicy,
     QStackedWidget,
     QTableView,
     QTableWidget,
     QTableWidgetItem,
-    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from daplink_tools.core.models import ConnectionConfig, ToolError, number
+from daplink_tools.core.models import ConnectionConfig, ToolError, address_range, hex_bytes, number
 
-from .icons import icon
-from .widgets import FileDropEdit, HexTableModel
+from . import icons
+from .widgets import (
+    AutoStack,
+    Banner,
+    Dot,
+    ElidedLabel,
+    FileDropEdit,
+    HexTableModel,
+    MemoryMapBar,
+    Pill,
+    Popover,
+    Segmented,
+    button,
+    card,
+    centered_column,
+    combo,
+    divider,
+    hex_address,
+    human_size,
+    label,
+    line_edit,
+    mono_font,
+    native_path,
+    range_text,
+    set_prop,
+)
 
 FIRMWARE_SUFFIXES = (".hex", ".bin", ".elf", ".axf", ".out")
 FIRMWARE_FILTER = "固件文件 (*.hex *.bin *.elf *.axf *.out);;所有文件 (*)"
 
+FREQUENCIES = [
+    ("100 kHz", 100_000),
+    ("500 kHz", 500_000),
+    ("1 MHz", 1_000_000),
+    ("2 MHz", 2_000_000),
+    ("4 MHz", 4_000_000),
+    ("5 MHz", 5_000_000),
+    ("8 MHz", 8_000_000),
+    ("10 MHz", 10_000_000),
+    ("16 MHz", 16_000_000),
+    ("20 MHz", 20_000_000),
+]
+CONNECT_MODES = [
+    ("附加（不打断运行）", "attach"),
+    ("连接并暂停", "halt"),
+    ("复位期间连接", "under-reset"),
+    ("先复位再连接", "pre-reset"),
+]
+RESET_TYPES = [
+    ("目标默认", "default"),
+    ("硬件复位（nRESET 引脚）", "hardware"),
+    ("系统复位", "system"),
+    ("内核复位", "core"),
+]
+STATES = {
+    "RUNNING": ("运行中", "success"),
+    "HALTED": ("已暂停", "accent"),
+    "RESET": ("复位中", "warning"),
+    "SLEEPING": ("睡眠", "accent"),
+    "LOCKUP": ("锁死", "danger"),
+}
+NO_PROBE_HINT = "请检查 DAPLink 的 USB 连接；如果探针正被 Keil、IDE 等调试软件占用，先关闭它们。"
 
-def button(text: str, callback=None, primary=False) -> QPushButton:
-    result = QPushButton(text)
-    result.setMinimumHeight(34)
-    if primary:
-        result.setProperty("primary", True)
-    if callback:
-        result.clicked.connect(callback)
-    return result
+
+# --- small helpers ----------------------------------------------------------------------------
 
 
-def description(text: str) -> QLabel:
-    label = QLabel(text)
-    label.setWordWrap(True)
-    label.setProperty("muted", True)
-    return label
+def state_label(state: str) -> tuple[str, str]:
+    """Readable text and a pill level for a pyOCD core state."""
+    return STATES.get(str(state).upper(), (str(state) or "未知", "warning"))
 
 
-def card(title: str = "") -> tuple[QFrame, QVBoxLayout]:
-    frame = QFrame()
-    frame.setObjectName("card")
-    layout = QVBoxLayout(frame)
-    layout.setContentsMargins(22, 20, 22, 20)
-    layout.setSpacing(16)
-    if title:
-        label = QLabel(title)
-        label.setProperty("role", "cardTitle")
-        layout.addWidget(label)
-    return frame, layout
+def frequency_text(value: int) -> str:
+    for text, hz in FREQUENCIES:
+        if hz == value:
+            return text
+    return f"{value / 1_000_000:g} MHz" if value >= 1_000_000 else f"{value / 1000:g} kHz"
 
 
-class ConnectionPanel(QGroupBox):
+def option_text(options: list[tuple[str, str]], value) -> str:
+    return next((text for text, data in options if data == value), str(value or "—"))
+
+
+def short_id(value: str) -> str:
+    return value if len(value) <= 14 else f"{value[:6]}…{value[-6:]}"
+
+
+def when(timestamp: datetime) -> str:
+    return (
+        f"{timestamp:%H:%M:%S}" if timestamp.date() == datetime.now().date() else f"{timestamp:%m-%d %H:%M}"
+    )
+
+
+def watch_number(edit: QLineEdit, name: str) -> None:
+    """Outline the field in red while its text is not a valid number."""
+
+    def check(text: str) -> None:
+        try:
+            number(text, name)
+        except ToolError as exc:
+            set_prop(edit, "invalid", True)
+            edit.setToolTip(str(exc))
+        else:
+            set_prop(edit, "invalid", False)
+            edit.setToolTip("")
+
+    edit.textChanged.connect(check)
+
+
+def flat_table(headers: list[str]) -> QTableWidget:
+    table = QTableWidget(0, len(headers))
+    table.setProperty("flat", True)
+    table.setHorizontalHeaderLabels(headers)
+    table.verticalHeader().hide()
+    table.verticalHeader().setDefaultSectionSize(30)
+    table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+    table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+    table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    table.setShowGrid(False)
+    table.setWordWrap(False)
+    table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    header = table.horizontalHeader()
+    header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+    header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+    header.setHighlightSections(False)
+    return table
+
+
+def fill_table(
+    table: QTableWidget, rows: list[list[str]], mono: set[int] = frozenset(), max_rows: int = 8
+) -> None:
+    table.setRowCount(len(rows))
+    font = mono_font(12)
+    for row, values in enumerate(rows):
+        for column, value in enumerate(values):
+            item = QTableWidgetItem(value)
+            if column in mono:
+                item.setFont(font)
+            table.setItem(row, column, item)
+    visible = max(1, min(len(rows), max_rows))
+    header = table.horizontalHeader().sizeHint().height()
+    table.setFixedHeight(header + visible * table.verticalHeader().defaultSectionSize() + 4)
+
+
+def region_at(regions: list[dict], address: int) -> dict | None:
+    return next((r for r in regions if r["start"] <= address < r["start"] + r["length"]), None)
+
+
+def ranges_text(ranges: list[dict], limit: int = 8) -> str:
+    lines = [f"{range_text(r['address'], r['length'])}   {human_size(r['length'])}" for r in ranges[:limit]]
+    if len(ranges) > limit:
+        lines.append(f"… 另有 {len(ranges) - limit} 段")
+    return "\n".join(lines)
+
+
+# --- page frame -------------------------------------------------------------------------------
+
+
+class Page(QWidget):
+    """A titled page that scrolls when the window is small and centres on wide screens."""
+
+    def __init__(self, title: str, subtitle: str, parent=None):
+        super().__init__(parent)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        host = QWidget()
+        host.setObjectName("scrollBody")
+        self.body = centered_column(host)
+        header = QHBoxLayout()
+        header.setSpacing(12)
+        titles = QVBoxLayout()
+        titles.setSpacing(2)
+        self.title = label(title, "heading")
+        self.subtitle = label(subtitle, "muted", wrap=True)
+        titles.addWidget(self.title)
+        titles.addWidget(self.subtitle)
+        header.addLayout(titles, 1)
+        self.header_actions = QHBoxLayout()
+        self.header_actions.setSpacing(8)
+        header.addLayout(self.header_actions)
+        self.body.addLayout(header)
+        self.banner = Banner()
+        self.body.addWidget(self.banner)
+        self.scroll.setWidget(host)
+        outer.addWidget(self.scroll, 1)
+
+    def show_banner(self, level: str, title: str, body: str = "") -> None:
+        self.banner.show_message(level, title, body)
+        self.scroll.ensureWidgetVisible(self.banner)
+
+    def clear_banner(self) -> None:
+        self.banner.clear()
+
+
+# --- connection bar ---------------------------------------------------------------------------
+
+
+class ConnectionBar(QFrame):
+    """Probe, target and clock, always visible; rarely changed settings live in a popover."""
+
     refresh_requested = Signal()
     connect_requested = Signal()
     disconnect_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setObjectName("connectionCard")
-        root = QVBoxLayout(self)
-        root.setContentsMargins(18, 14, 18, 14)
-        root.setSpacing(14)
-        layout = QHBoxLayout()
-        layout.setSpacing(12)
-        root.addLayout(layout)
-        self.probe = QComboBox()
-        self.probe.currentTextChanged.connect(self.probe.setToolTip)
-        self.probe.setMinimumContentsLength(18)
-        self.probe.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.setObjectName("header")
+        self.setFixedHeight(58)
+        self._wanted_probe = ""
+        self._connected = False
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(20, 0, 12, 0)
+        layout.setSpacing(8)
+
+        self.probe = combo()
+        self.probe.setMinimumContentsLength(12)
         self.probe.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.target = QComboBox()
-        self.target.setEditable(True)
+        self.probe.setMaximumWidth(420)
+        self.probe.setPlaceholderText("未发现探针")
+        self.probe.currentIndexChanged.connect(self._probe_selected)
+        self.refresh_button = button(
+            callback=self.refresh_requested.emit, icon_name="refresh", variant="ghost", tooltip="重新查找探针"
+        )
+        self.target = combo(editable=True)
+        self.target.setMinimumContentsLength(10)
+        self.target.setMaximumWidth(200)
+        self.target.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.target.addItems(["nrf54l", "cortex_m"])
-        self.target.setMinimumWidth(130)
-        self.target.setMaximumWidth(180)
-        self.frequency = QComboBox()
-        for text, value in [
-            ("100 kHz", 100_000),
-            ("500 kHz", 500_000),
-            ("1 MHz", 1_000_000),
-            ("2 MHz", 2_000_000),
-            ("4 MHz", 4_000_000),
-            ("8 MHz", 8_000_000),
-            ("10 MHz", 10_000_000),
-            ("16 MHz", 16_000_000),
-            ("20 MHz", 20_000_000),
-        ]:
+        self.target.setCurrentText("nrf54l")
+        self.target.setToolTip("pyOCD 目标类型，输入可筛选，例如 nrf54l")
+        completer = self.target.completer()
+        completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        self.frequency = combo()
+        self.frequency.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        for text, value in FREQUENCIES:
             self.frequency.addItem(text, value)
-        self.frequency.setCurrentIndex(2)
-        self.frequency.setFixedWidth(110)
-        self.mode = QComboBox()
-        for text, value in [
-            ("附加 · 保持运行", "attach"),
-            ("连接并暂停", "halt"),
-            ("复位期间连接", "under-reset"),
-            ("先复位再连接", "pre-reset"),
-        ]:
+        self.frequency.setCurrentIndex(self.frequency.findData(10_000_000))
+        self.frequency.setToolTip("SWD 时钟。连接不稳定或线较长时，降低时钟再试")
+        self.settings_button = button(
+            callback=self._show_settings,
+            icon_name="settings",
+            variant="ghost",
+            tooltip="连接设置：连接模式、复位方式、CMSIS-Pack",
+        )
+
+        layout.addWidget(label("探针", "field"))
+        layout.addWidget(self.probe, 1)
+        layout.addWidget(self.refresh_button)
+        layout.addSpacing(10)
+        layout.addWidget(label("目标", "field"))
+        layout.addWidget(self.target)
+        layout.addSpacing(10)
+        layout.addWidget(label("时钟", "field"))
+        layout.addWidget(self.frequency)
+        layout.addWidget(self.settings_button)
+        layout.addStretch(0)
+        self.dot = Dot()
+        self.state = ElidedLabel("未连接", "secondary", Qt.TextElideMode.ElideRight)
+        self.state.setMaximumWidth(240)
+        layout.addWidget(self.dot)
+        layout.addWidget(self.state)
+        layout.addSpacing(6)
+        self.connect_button = button("连接", self._toggle_connection, icon_name="plug")
+        self.connect_button.setMinimumWidth(84)
+        layout.addWidget(self.connect_button)
+        self.more_button = button(icon_name="more", variant="ghost", tooltip="更多")
+        self.more_menu = QMenu(self.more_button)
+        self.more_button.setMenu(self.more_menu)
+        layout.addWidget(self.more_button)
+
+        self.popover = Popover(self)
+        self.popover.setMinimumWidth(400)
+        self.popover.body.addWidget(label("连接设置", "title"))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(10)
+        self.mode = combo()
+        for text, value in CONNECT_MODES:
             self.mode.addItem(text, value)
-        self.reset = QComboBox()
-        for text, value in [
-            ("目标默认", "default"),
-            ("硬件复位", "hardware"),
-            ("系统复位", "system"),
-            ("内核复位", "core"),
-        ]:
+        self.reset = combo()
+        for text, value in RESET_TYPES:
             self.reset.addItem(text, value)
-        self.pack = QLineEdit()
-        self.pack.setPlaceholderText("可选 CMSIS-Pack .pack 文件；内置目标无需填写")
-        self.pack_browse = button("选择 Pack", self._choose_pack)
-        self.refresh = button("", self.refresh_requested.emit)
-        self.refresh.setIcon(icon("refresh"))
-        self.refresh.setFixedWidth(36)
-        self.refresh.setToolTip("刷新探针")
-        self.refresh.setAccessibleName("刷新探针")
-        self.connect_button = button("连接", self.connect_requested.emit, primary=True)
-        self.connect_button.setIcon(icon("plug", "#ffffff"))
-        self.disconnect_button = button("断开", self.disconnect_requested.emit)
-        for title, control, stretch in [
-            ("调试探针", self.probe, 1),
-            ("目标芯片", self.target, 0),
-            ("SWD 时钟", self.frequency, 0),
-        ]:
-            field = QVBoxLayout()
-            field.setSpacing(6)
-            label = QLabel(title)
-            label.setProperty("role", "fieldLabel")
-            field.addWidget(label)
-            field.addWidget(control)
-            layout.addLayout(field, stretch)
-        for control in [self.refresh, self.connect_button, self.disconnect_button]:
-            layout.addWidget(control, 0, Qt.AlignmentFlag.AlignBottom)
-        self.advanced_toggle = button("", self._toggle_advanced)
-        self.advanced_toggle.setCheckable(True)
-        self.advanced_toggle.setIcon(icon("settings"))
-        self.advanced_toggle.setFixedWidth(36)
-        self.advanced_toggle.setToolTip("高级连接设置：连接模式、复位方式、CMSIS-Pack")
-        self.advanced_toggle.setAccessibleName("高级连接设置")
-        layout.addWidget(self.advanced_toggle, 0, Qt.AlignmentFlag.AlignBottom)
-        self.advanced = QWidget()
-        advanced_layout = QGridLayout(self.advanced)
-        advanced_layout.setContentsMargins(0, 8, 0, 0)
-        advanced_layout.setHorizontalSpacing(12)
-        advanced_layout.addWidget(QLabel("连接模式"), 0, 0)
-        advanced_layout.addWidget(self.mode, 0, 1)
-        advanced_layout.addWidget(QLabel("复位方式"), 0, 2)
-        advanced_layout.addWidget(self.reset, 0, 3)
-        advanced_layout.addWidget(QLabel("目标支持包"), 1, 0)
-        advanced_layout.addWidget(self.pack, 1, 1, 1, 2)
-        advanced_layout.addWidget(self.pack_browse, 1, 3)
-        advanced_layout.setColumnStretch(1, 1)
-        advanced_layout.setColumnStretch(3, 1)
-        root.addWidget(self.advanced)
-        self.advanced.hide()
-        self.inputs = [
+        self.pack = line_edit(placeholder="内置目标无需填写")
+        self.pack_browse = button("选择…", self._choose_pack)
+        grid.addWidget(label("连接模式", "field"), 0, 0)
+        grid.addWidget(self.mode, 0, 1, 1, 2)
+        grid.addWidget(label("复位方式", "field"), 1, 0)
+        grid.addWidget(self.reset, 1, 1, 1, 2)
+        grid.addWidget(label("CMSIS-Pack", "field"), 2, 0)
+        grid.addWidget(self.pack, 2, 1)
+        grid.addWidget(self.pack_browse, 2, 2)
+        grid.setColumnStretch(1, 1)
+        self.popover.body.addLayout(grid)
+        self.popover_note = label("", "muted", wrap=True)
+        self.popover.body.addWidget(self.popover_note)
+        self._inputs = [
             self.probe,
+            self.refresh_button,
             self.target,
             self.frequency,
             self.mode,
@@ -177,445 +352,1233 @@ class ConnectionPanel(QGroupBox):
             self.pack,
             self.pack_browse,
         ]
+        self._update_note()
 
-    def _toggle_advanced(self):
-        self.advanced.setVisible(self.advanced_toggle.isChecked())
+    def _show_settings(self) -> None:
+        self._update_note()
+        self.popover.show_below(self.settings_button)
 
-    def _choose_pack(self):
-        path, _ = QFileDialog.getOpenFileName(self, "选择 CMSIS-Pack", "", "CMSIS-Pack (*.pack)")
-        if path:
-            self.pack.setText(path)
-
-    def config(self) -> ConnectionConfig:
-        return ConnectionConfig.from_dict(
-            {
-                "probe_id": self.probe.currentData() or "",
-                "target": self.target.currentText(),
-                "frequency": self.frequency.currentData(),
-                "connect_mode": self.mode.currentData(),
-                "reset_type": self.reset.currentData(),
-                "pack": self.pack.text().strip(),
-            }
+    def _update_note(self) -> None:
+        self.popover_note.setText(
+            "已连接：断开后才能修改连接设置。"
+            if self._connected
+            else "附加模式不打断正在运行的程序；烧录、写入和擦除前会自动暂停目标。"
+            "连接失败时不会自动整片擦除解锁。"
         )
 
-    def set_discovery(self, probes: list[dict], targets: list[str]):
-        selected = self.probe.currentData()
+    def _choose_pack(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择 CMSIS-Pack", self.pack.text(), "CMSIS-Pack (*.pack)"
+        )
+        if path:
+            self.pack.setText(native_path(path))
+
+    def _toggle_connection(self) -> None:
+        (self.disconnect_requested if self._connected else self.connect_requested).emit()
+
+    def _probe_selected(self, index: int) -> None:
+        if index >= 0:
+            self._wanted_probe = self.probe.itemData(index) or ""
+        self.probe.setToolTip(self.probe.itemData(index, Qt.ItemDataRole.ToolTipRole) if index >= 0 else "")
+
+    def probe_count(self) -> int:
+        return self.probe.count()
+
+    def missing_probe_id(self) -> str:
+        """Keep a remembered selection explicit; never substitute a different physical target."""
+        return (
+            self._wanted_probe if self._wanted_probe and self.probe.findData(self._wanted_probe) < 0 else ""
+        )
+
+    def set_discovery(self, probes: list[dict], targets: list[str]) -> None:
+        self.probe.blockSignals(True)
         self.probe.clear()
         for probe in probes:
-            self.probe.addItem(f"{probe['description']}  [{probe['id']}]", probe["id"])
-        if self.probe.findData(selected) >= 0:
-            self.probe.setCurrentIndex(self.probe.findData(selected))
-        current = self.target.currentText()
-        self.target.clear()
-        self.target.addItems(targets)
-        self.target.setCurrentText(current)
+            description = probe.get("description") or "CMSIS-DAP"
+            self.probe.addItem(f"{description} · {short_id(probe['id'])}", probe["id"])
+            self.probe.setItemData(
+                self.probe.count() - 1, f"{description}\nID：{probe['id']}", Qt.ItemDataRole.ToolTipRole
+            )
+        index = self.probe.findData(self._wanted_probe)
+        # A first-time user can start with the first probe. A remembered or manually
+        # selected probe must remain missing until that probe returns or the user chooses another.
+        self.probe.setCurrentIndex(index if index >= 0 else 0 if probes and not self._wanted_probe else -1)
+        self.probe.blockSignals(False)
+        current = self.probe.currentIndex()
+        if current >= 0 and not self._wanted_probe:
+            self._wanted_probe = self.probe.currentData()
+        self.probe.setPlaceholderText("指定探针未连接" if self.missing_probe_id() else "未发现探针")
+        self.probe.setToolTip(
+            self.probe.itemData(current, Qt.ItemDataRole.ToolTipRole) if current >= 0 else ""
+        )
+        if targets:
+            text = self.target.currentText()
+            self.target.blockSignals(True)
+            self.target.clear()
+            self.target.addItems(targets)
+            self.target.setCurrentText(text)
+            self.target.blockSignals(False)
 
     def raw_config(self) -> dict:
         return {
-            "probe_id": self.probe.currentData() or "",
-            "target": self.target.currentText(),
+            "probe_id": self.probe.currentData() or self._wanted_probe,
+            "target": self.target.currentText().strip(),
             "frequency": self.frequency.currentData(),
             "connect_mode": self.mode.currentData(),
             "reset_type": self.reset.currentData(),
-            "pack": self.pack.text(),
+            "pack": self.pack.text().strip(),
         }
 
-    def apply_config(self, data: dict):
-        self.target.setCurrentText(str(data.get("target", "nrf54l")))
-        for combo, key in [
+    def config(self) -> ConnectionConfig:
+        if missing := self.missing_probe_id():
+            raise ToolError(
+                f"未找到指定的 CMSIS-DAP 探针：{missing}。已停止自动连接，未执行烧录、写入或擦除。"
+                "请重新连接该探针并刷新，或在探针列表中手动选择其它设备。"
+            )
+        data = self.raw_config()
+        data["probe_id"] = self.probe.currentData() or ""
+        return ConnectionConfig.from_dict(data)
+
+    def apply_config(self, data: dict) -> None:
+        self.target.setCurrentText(str(data.get("target") or "nrf54l"))
+        frequency = data.get("frequency")
+        if (
+            isinstance(frequency, int)
+            and not isinstance(frequency, bool)
+            and 1_000 <= frequency <= 50_000_000
+            and self.frequency.findData(frequency) < 0
+        ):
+            self.frequency.addItem(frequency_text(frequency), frequency)
+        for box, key in (
             (self.frequency, "frequency"),
             (self.mode, "connect_mode"),
             (self.reset, "reset_type"),
-        ]:
-            index = combo.findData(data.get(key))
+        ):
+            index = box.findData(data.get(key))
             if index >= 0:
-                combo.setCurrentIndex(index)
-        self.pack.setText(str(data.get("pack", "")))
-        index = self.probe.findData(data.get("probe_id"))
-        if index >= 0:
+                box.setCurrentIndex(index)
+        self.pack.setText(str(data.get("pack") or ""))
+        wanted = str(data.get("probe_id") or "")
+        if wanted:
+            self._wanted_probe = wanted
+            index = self.probe.findData(wanted)
             self.probe.setCurrentIndex(index)
+            self.probe.setPlaceholderText("指定探针未连接" if index < 0 else "未发现探针")
+
+    def set_inputs_enabled(self, enabled: bool) -> None:
+        for widget in self._inputs:
+            widget.setEnabled(enabled)
+
+    def set_state(self, level: str, text: str, connected: bool, tooltip: str = "") -> None:
+        self.dot.set_level(level)
+        self.state.setText(text)
+        self.state.setToolTip(tooltip)
+        self._connected = connected
+        self.connect_button.setText("断开" if connected else "连接")
+        self.connect_button.setToolTip(
+            "断开目标，释放探针" if connected else "连接目标（烧录、读写时也会自动连接）"
+        )
+        self._update_note()
 
 
-class ProgramPage(QWidget):
-    requested = Signal(str, dict)
+# --- program ----------------------------------------------------------------------------------
+
+
+class ProgramPage(Page):
+    program_requested = Signal()
+    verify_requested = Signal()
+    cancel_requested = Signal()
+    file_chosen = Signal(str)
+    base_changed = Signal()
+    recent_cleared = Signal()
 
     def __init__(self, parent=None):
-        super().__init__(parent)
-        layout = QVBoxLayout(self)
+        super().__init__("固件烧录", "选择固件后按 F5：自动连接，擦写、烧录并逐字节校验", parent)
+        self._path = ""
+        self._recent: list[str] = []
+        self._summary: dict | None = None
+        self._regions: list[dict] = []
+        self.views = AutoStack()
+        self.views.addWidget(self._build_empty())
+        self.views.addWidget(self._build_file())
+        self.body.addWidget(self.views)
+        self.body.addStretch(1)
+        footer = QWidget()
+        centered_column(footer, (28, 0, 28, 18)).addWidget(self._build_actions())
+        self.layout().addWidget(footer)
+        self.set_path("")
+
+    # building
+
+    def _build_empty(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(18)
-        top = QHBoxLayout()
-        top.setSpacing(18)
-        file_card, file_layout = card()
-        file_card.setObjectName("fileDropCard")
-        hero = QHBoxLayout()
-        hero.setSpacing(14)
-        file_icon = QLabel()
-        file_icon.setObjectName("fileIcon")
-        file_icon.setPixmap(icon("file", "#5268dd").pixmap(28, 28))
-        file_icon.setFixedSize(54, 54)
-        file_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        hero.addWidget(file_icon)
-        file_heading = QVBoxLayout()
-        file_heading.setSpacing(6)
-        self.file_title = QLabel("选择或拖入固件")
-        self.file_title.setProperty("role", "fileTitle")
-        self.file_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.file_directory = description("HEX / BIN / ELF / AXF / OUT")
-        self.file_directory.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        file_heading.addWidget(self.file_title)
-        file_heading.addWidget(self.file_directory)
-        hero.addLayout(file_heading, 1)
-        self.browse = button("选择文件", self._choose_file)
-        self.browse.setIcon(icon("folder"))
-        hero.addWidget(self.browse)
-        file_layout.addLayout(hero)
-        file_row = QHBoxLayout()
-        self.path = FileDropEdit(FIRMWARE_SUFFIXES)
-        self.path.setPlaceholderText("也可以在这里输入固件路径")
-        self.path.file_dropped.connect(self.set_path)
-        file_row.addWidget(self.path, 1)
-        file_layout.addLayout(file_row)
-        self.base = QLineEdit("0x00000000")
-        self.base.setToolTip("仅 BIN 使用，HEX / ELF 使用文件自身地址")
-        self.bin_options = QWidget()
-        bin_layout = QHBoxLayout(self.bin_options)
-        bin_layout.setContentsMargins(0, 0, 0, 0)
-        bin_layout.addWidget(QLabel("BIN 写入地址"))
-        bin_layout.addWidget(self.base)
-        file_layout.addWidget(self.bin_options)
-        self.bin_options.hide()
-        top.addWidget(file_card, 1)
-        options, option_layout = card("烧录选项")
-        options.setFixedWidth(245)
-        self.preserve = QCheckBox("保留未覆盖数据")
-        self.preserve.setToolTip("先读出涉及擦除块中未被镜像覆盖的数据，擦写后恢复")
-        self.preserve.setChecked(True)
-        self.run_after = QCheckBox("完成后复位运行")
-        self.run_after.setChecked(True)
-        self.reset_before = QCheckBox("烧录前复位")
-        self.reset_before.setChecked(True)
-        for check in [self.reset_before, self.run_after, self.preserve]:
-            option_layout.addWidget(check)
-        top.addWidget(options)
-        layout.addLayout(top)
-
-        preview_card, preview_layout = card()
-        preview_header = QHBoxLayout()
-        preview_title = QLabel("镜像信息")
-        preview_title.setProperty("role", "cardTitle")
-        preview_header.addWidget(preview_title)
-        preview_header.addStretch()
-        self.image_state = description("未解析")
-        self.image_state.setWordWrap(False)
-        preview_header.addWidget(self.image_state)
-        preview_layout.addLayout(preview_header)
-        self.preview_stack = QStackedWidget()
-        empty = QWidget()
-        empty_layout = QVBoxLayout(empty)
-        empty_layout.setSpacing(10)
-        empty_layout.addStretch()
-        empty_icon = QLabel()
-        empty_icon.setPixmap(icon("memory", "#a1aec5").pixmap(38, 38))
-        empty_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        empty_layout.addWidget(empty_icon)
-        hint = QLabel("查看固件的加载地址与文件信息")
-        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        hint.setProperty("role", "emptyTitle")
-        empty_layout.addWidget(hint)
-        note = description("点击「预览镜像」查看详情，也可以直接开始烧录")
+        layout.setSpacing(16)
+        self.drop_zone = QFrame()
+        self.drop_zone.setObjectName("dropZone")
+        zone = QVBoxLayout(self.drop_zone)
+        zone.setContentsMargins(24, 36, 24, 36)
+        zone.setSpacing(10)
+        badge = QLabel()
+        badge.setObjectName("fileBadge")
+        badge.setFixedSize(56, 56)
+        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        icons.bind(badge, "upload", "accent", size=26)
+        zone.addWidget(badge, 0, Qt.AlignmentFlag.AlignHCenter)
+        title = label("把固件文件拖到这里", "heading")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        zone.addWidget(title)
+        note = label("支持 HEX、BIN、ELF、AXF、OUT。文件只会被读取，不会被修改。", "muted", wrap=True)
         note.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        empty_layout.addWidget(note)
-        empty_layout.addStretch()
-        self.preview_stack.addWidget(empty)
-        self.summary = QPlainTextEdit()
-        self.summary.setObjectName("imageSummary")
-        self.summary.setReadOnly(True)
-        self.summary.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
-        self.preview_stack.addWidget(self.summary)
-        preview_layout.addWidget(self.preview_stack, 1)
-        layout.addWidget(preview_card, 1)
-
-        action_card, row_layout = card()
-        self.action_bar = action_card
-        row_layout.setContentsMargins(20, 14, 20, 14)
+        zone.addWidget(note)
+        zone.addSpacing(6)
         row = QHBoxLayout()
         row.setSpacing(10)
-        self.inspect = button("预览镜像", lambda: self._request("inspect"))
-        self.inspect.setIcon(icon("eye"))
-        self.inspect.setToolTip("仅解析文件并显示地址和 SHA256，不写入目标")
-        self.program = button("烧录并校验", lambda: self._request("prepare"), primary=True)
-        self.program.setIcon(icon("download", "#ffffff"))
-        self.program.setMinimumHeight(42)
-        self.program.setMinimumWidth(170)
-        self.program.setToolTip("检查文件与目标地址后立即烧录，无需再次确认")
-        self.verify = button("仅校验", lambda: self._request("verify"))
-        self.verify.setIcon(icon("check"))
-        for item in [self.inspect, self.verify]:
-            row.addWidget(item)
-        row.addStretch()
-        row.addWidget(self.program)
-        row_layout.addLayout(row)
-        layout.addWidget(action_card)
-        self.path.textChanged.connect(self._update_file)
-        self.base.textChanged.connect(self._invalidate_preview)
+        row.addStretch(1)
+        self.choose_button = button("选择文件…", self.choose_file, variant="primary", icon_name="folder")
+        row.addWidget(self.choose_button)
+        row.addWidget(label("Ctrl+O", "kbd"))
+        row.addStretch(1)
+        zone.addLayout(row)
+        layout.addWidget(self.drop_zone)
 
-    def _choose_file(self):
-        path, _ = QFileDialog.getOpenFileName(self, "选择固件", self.path.text(), FIRMWARE_FILTER)
+        self.recent_card, recent = card("最近使用", margins=(16, 14, 16, 10), spacing=6)
+        self.recent_list = QListWidget()
+        self.recent_list.setObjectName("recentList")
+        self.recent_list.setFrameShape(QFrame.Shape.NoFrame)
+        self.recent_list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.recent_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.recent_list.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.recent_list.itemClicked.connect(
+            lambda item: self.file_chosen.emit(item.data(Qt.ItemDataRole.UserRole))
+        )
+        recent.addWidget(self.recent_list)
+        layout.addWidget(self.recent_card)
+        return page
+
+    def _build_file(self) -> QWidget:
+        frame, layout = card(margins=(20, 18, 20, 18), spacing=14)
+        frame.setObjectName("fileCard")
+        self.file_card = frame
+        head = QHBoxLayout()
+        head.setSpacing(14)
+        self.file_badge = QLabel()
+        self.file_badge.setObjectName("fileBadge")
+        self.file_badge.setFixedSize(44, 44)
+        self.file_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        icons.bind(self.file_badge, "file", "accent", size=22)
+        head.addWidget(self.file_badge, 0, Qt.AlignmentFlag.AlignTop)
+        names = QVBoxLayout()
+        names.setSpacing(4)
+        title = QHBoxLayout()
+        title.setSpacing(8)
+        self.file_name = ElidedLabel("", "name")
+        self.format_pill = Pill("HEX")
+        self.format_pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.file_state = Pill("", "accent")
+        self.file_state.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.file_state.hide()
+        title.addWidget(self.file_name)
+        title.addWidget(self.format_pill)
+        title.addWidget(self.file_state)
+        title.addStretch(1)
+        names.addLayout(title)
+        self.file_dir = ElidedLabel("", "muted")
+        self.file_dir.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        names.addWidget(self.file_dir)
+        head.addLayout(names, 1)
+        self.recent_button = button("最近", icon_name="history", variant="ghost", tooltip="最近使用的固件")
+        self.recent_menu = QMenu(self.recent_button)
+        self.recent_menu.setToolTipsVisible(True)
+        self.recent_button.setMenu(self.recent_menu)
+        self.change_button = button(
+            "更换…", self.choose_file, icon_name="folder", tooltip="选择其他固件（Ctrl+O）"
+        )
+        head.addWidget(self.recent_button, 0, Qt.AlignmentFlag.AlignTop)
+        head.addWidget(self.change_button, 0, Qt.AlignmentFlag.AlignTop)
+        layout.addLayout(head)
+        layout.addWidget(divider())
+
+        stats = QGridLayout()
+        stats.setHorizontalSpacing(36)
+        stats.setVerticalSpacing(3)
+        self.stat_size = label("—", "stat")
+        self.stat_segments = label("—", "stat")
+        self.stat_modified = label("—", "stat")
+        self.sha = label("—", "statMono")
+        self.copy_sha = button(
+            callback=self._copy_sha, icon_name="copy", variant="ghost", tooltip="复制完整 SHA256"
+        )
+        self.copy_sha.setProperty("compact", True)  # Sits on the text line, so no button padding.
+        self.copy_sha.setIconSize(QSize(14, 14))
+        self.copy_sha.setFixedSize(24, 22)
+        sha_row = QHBoxLayout()
+        sha_row.setSpacing(4)
+        sha_row.addWidget(self.sha)
+        sha_row.addWidget(self.copy_sha)
+        sha_row.addStretch(1)
+        for column, (key, value) in enumerate(
+            (("大小", self.stat_size), ("地址段", self.stat_segments), ("修改时间", self.stat_modified))
+        ):
+            stats.addWidget(label(key, "key"), 0, column)
+            stats.addWidget(value, 1, column)
+        stats.addWidget(label("SHA256", "key"), 0, 3)
+        stats.addLayout(sha_row, 1, 3)
+        stats.setColumnStretch(3, 1)
+        layout.addLayout(stats)
+
+        self.bin_row = QWidget()
+        bin_layout = QHBoxLayout(self.bin_row)
+        bin_layout.setContentsMargins(0, 0, 0, 0)
+        bin_layout.setSpacing(10)
+        bin_layout.addWidget(label("BIN 写入地址", "field"))
+        self.base = line_edit("0x00000000", mono=True, width=140)
+        watch_number(self.base, "BIN 写入地址")
+        self.base.textChanged.connect(lambda _: self.base_changed.emit())
+        bin_layout.addWidget(self.base)
+        bin_layout.addWidget(
+            label("BIN 不含地址信息，从这里开始写入；HEX / ELF 使用文件内的地址", "muted", wrap=True), 1
+        )
+        layout.addWidget(self.bin_row)
+        layout.addWidget(divider())
+
+        self.detail = AutoStack()
+        self.detail.addWidget(label("正在解析…", "muted"))
+        error_page = QWidget()
+        error_layout = QVBoxLayout(error_page)
+        error_layout.setContentsMargins(0, 0, 0, 0)
+        self.image_error = Banner(closable=False)
+        error_layout.addWidget(self.image_error)
+        self.detail.addWidget(error_page)
+        ready = QWidget()
+        ready_layout = QVBoxLayout(ready)
+        ready_layout.setContentsMargins(0, 0, 0, 0)
+        ready_layout.setSpacing(12)
+        map_head = QHBoxLayout()
+        map_head.addWidget(label("写入位置", "title"))
+        map_head.addStretch(1)
+        self.map_note = label("", "muted")
+        map_head.addWidget(self.map_note)
+        ready_layout.addLayout(map_head)
+        self.memory_map = MemoryMapBar()
+        ready_layout.addWidget(self.memory_map)
+        self.segments = flat_table(["起始地址", "结束地址", "大小", "区域"])
+        ready_layout.addWidget(self.segments)
+        self.detail.addWidget(ready)
+        layout.addWidget(self.detail)
+        return frame
+
+    def _build_actions(self) -> QFrame:
+        frame, layout = card(margins=(18, 14, 18, 14), spacing=12)
+        self.action_card = frame
+        self.result = Banner()
+        self.result.close_button.clicked.connect(self._sync_status)
+        layout.addWidget(self.result)
+        row = QHBoxLayout()
+        row.setSpacing(18)
+        self.reset_before = QCheckBox("烧录前复位")
+        self.reset_before.setChecked(True)
+        self.reset_before.setToolTip("先复位并暂停目标，避免正在运行的程序干扰擦写")
+        self.run_after = QCheckBox("完成后复位运行")
+        self.run_after.setChecked(True)
+        self.run_after.setToolTip("校验通过后复位目标并运行新固件；不勾选则保持暂停")
+        self.preserve = QCheckBox("保留未覆盖数据")
+        self.preserve.setChecked(True)
+        self.preserve.setToolTip("镜像只覆盖擦除块的一部分时，先读出块内其余字节，擦写后再写回")
+        for check in (self.reset_before, self.run_after, self.preserve):
+            row.addWidget(check)
+        row.addStretch(1)
+        self.verify_button = button(
+            "仅校验",
+            self.verify_requested.emit,
+            icon_name="check",
+            tooltip="只读取目标并与文件逐字节比较，不写入",
+        )
+        self.program_button = button(
+            "烧录",
+            self.program_requested.emit,
+            variant="primary",
+            icon_name="download",
+            size="large",
+            tooltip="擦写、烧录并逐字节校验（F5）",
+        )
+        self.program_button.setMinimumWidth(128)
+        row.addWidget(self.verify_button)
+        row.addWidget(self.program_button)
+        layout.addLayout(row)
+
+        self.status = AutoStack()
+        self.hint = label("", "hint", wrap=True)
+        self.status.addWidget(self.hint)
+        progress = QWidget()
+        line = QHBoxLayout(progress)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(10)
+        self.phase = label("", "secondary")
+        self.phase.setMinimumWidth(96)
+        self.progress = QProgressBar()
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(6)
+        self.percent = label("", "mono")
+        self.percent.setMinimumWidth(36)
+        self.elapsed = label("", "muted")
+        self.elapsed.setMinimumWidth(44)
+        self.cancel_button = button(
+            "取消",
+            self.cancel_requested.emit,
+            variant="ghost",
+            icon_name="stop",
+            tooltip="在安全边界停止；已经开始的擦写可能留下不完整的内容",
+        )
+        line.addWidget(self.phase)
+        line.addWidget(self.progress, 1)
+        line.addWidget(self.percent)
+        line.addWidget(self.elapsed)
+        line.addWidget(self.cancel_button)
+        self.status.addWidget(progress)
+        layout.addWidget(self.status)
+        return frame
+
+    # file selection
+
+    def choose_file(self) -> None:
+        start = self._path or (self._recent[0] if self._recent else "")
+        path, _ = QFileDialog.getOpenFileName(self, "选择固件", start, FIRMWARE_FILTER)
         if path:
-            self.set_path(path)
+            self.file_chosen.emit(path)
 
-    def set_path(self, path: str):
-        self.path.setText(path)
-        self._update_file()
+    def path(self) -> str:
+        return self._path
 
-    def _update_file(self):
-        path = self.path.text().strip()
-        self.file_title.setText(Path(path).name if path else "选择或拖入固件")
-        self.file_title.setToolTip(path)
-        self.file_directory.setText(str(Path(path).parent) if path else "HEX / BIN / ELF / AXF / OUT")
-        self.file_directory.setToolTip(path)
-        self.bin_options.setVisible(path.lower().endswith(".bin"))
+    def is_bin(self) -> bool:
+        return self._path.lower().endswith(".bin")
 
-        self._invalidate_preview()
+    def set_path(self, path: str) -> None:
+        self._path = path
+        self._summary = None
+        self.views.setCurrentIndex(1 if path else 0)
+        if path:
+            file = Path(path)
+            self.file_name.setText(file.name)
+            self.file_dir.setText(str(file.parent))
+            self.format_pill.set_state(file.suffix.lstrip(".").upper() or "文件", "neutral")
+            self.bin_row.setVisible(self.is_bin())
+            self.show_inspecting()
+        self.set_file_state("", "neutral")
+        self._update_recent_menu()
 
-    def _invalidate_preview(self):
-        self.summary.clear()
-        self.image_state.setText("未解析")
-        self.preview_stack.setCurrentIndex(0)
+    def set_recent(self, paths: list[str]) -> None:
+        self._recent = list(paths)
+        self.recent_list.clear()
+        existing = [path for path in self._recent if Path(path).is_file()]
+        for path in existing:
+            item = QListWidgetItem()
+            item.setData(Qt.ItemDataRole.UserRole, path)
+            item.setToolTip(path)
+            item.setSizeHint(QSize(0, 38))
+            row = QWidget()
+            line = QHBoxLayout(row)
+            line.setContentsMargins(10, 0, 10, 0)
+            line.setSpacing(10)
+            glyph = QLabel()
+            icons.bind(glyph, "file", "text_muted", size=16)
+            line.addWidget(glyph)
+            line.addWidget(QLabel(Path(path).name))
+            folder = ElidedLabel(str(Path(path).parent), "muted")
+            folder.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            line.addWidget(folder, 1)
+            self.recent_list.addItem(item)
+            self.recent_list.setItemWidget(item, row)
+        self.recent_list.setFixedHeight(len(existing) * 38 + 4)
+        self.recent_card.setVisible(bool(existing))
+        self._update_recent_menu()
+
+    def _update_recent_menu(self) -> None:
+        self.recent_menu.clear()
+        others = [path for path in self._recent if path != self._path and Path(path).is_file()]
+        for path in others:
+            action = self.recent_menu.addAction(Path(path).name)
+            action.setToolTip(path)
+            action.triggered.connect(lambda checked=False, p=path: self.file_chosen.emit(p))
+        if not others:
+            self.recent_menu.addAction("没有其他最近文件").setEnabled(False)
+        self.recent_menu.addSeparator()
+        self.recent_menu.addAction("清除记录", self.recent_cleared.emit)
+
+    def _copy_sha(self) -> None:
+        if self._summary:
+            QApplication.clipboard().setText(self._summary["sha256"])
+
+    # image summary
+
+    def base_address(self) -> int | None:
+        """The BIN base address, or None for formats that carry their own addresses."""
+        return number(self.base.text(), "BIN 写入地址") if self.is_bin() else None
 
     def params(self) -> dict:
-        path = self.path.text().strip()
-        if not path:
+        if not self._path:
             raise ToolError("请先选择固件文件")
         return {
             "kind": "program",
-            "path": path,
-            "base_address": number(self.base.text(), "BIN 基地址") if path.lower().endswith(".bin") else None,
+            "path": self._path,
+            "base_address": self.base_address(),
             "preserve": self.preserve.isChecked(),
             "run_after": self.run_after.isChecked(),
             "reset_before": self.reset_before.isChecked(),
         }
 
-    def _request(self, command: str):
-        # Parsing and error handling are centralized in MainWindow.request.
-        self.requested.emit(command, {"source": "program"})
+    def summary(self) -> dict | None:
+        return self._summary
 
-    def show_summary(self, data: dict):
-        lines = [
-            f"文件：{data['name']}    ·    {data['size']:,} 字节",
-            f"SHA256：{data['sha256']}",
-            "加载地址：",
-        ]
-        lines.extend(
-            f"  0x{s['address']:08X} — 0x{s['address'] + s['length'] - 1:08X}   {s['length']:,} 字节"
-            for s in data["segments"]
-        )
-        self.summary.setPlainText("\n".join(lines))
-        self.image_state.setText(f"{len(data['segments'])} 个地址段 · {data['size']:,} 字节")
-        self.preview_stack.setCurrentIndex(1)
+    def _clear_stats(self) -> None:
+        for value in (self.stat_size, self.stat_segments, self.stat_modified, self.sha):
+            value.setText("—")
+            value.setToolTip("")
+        self.copy_sha.setEnabled(False)
+
+    def show_inspecting(self) -> None:
+        self._summary = None
+        self._clear_stats()
+        self.detail.setCurrentIndex(0)
+
+    def show_image(self, summary: dict) -> None:
+        self._summary = summary
+        self.stat_size.setText(human_size(summary["size"]))
+        self.stat_size.setToolTip(f"{summary['size']:,} 字节")
+        self.stat_segments.setText(str(len(summary["segments"])))
+        mtime = summary.get("mtime")
+        self.stat_modified.setText(when(datetime.fromtimestamp(mtime)) if mtime else "—")
+        sha = summary["sha256"]
+        self.sha.setText(f"{sha[:8]}…{sha[-8:]}")
+        self.sha.setToolTip(sha)
+        self.copy_sha.setEnabled(True)
+        self._render_layout()
+        self.detail.setCurrentIndex(2)
+
+    def show_image_error(self, message: str) -> None:
+        self._summary = None
+        self._clear_stats()
+        self.image_error.show_message("error", "无法解析固件", message)
+        self.detail.setCurrentIndex(1)
+
+    def set_regions(self, regions: list[dict]) -> None:
+        self._regions = list(regions)
+        if self._summary:
+            self._render_layout()
+
+    def _render_layout(self) -> None:
+        segments = self._summary["segments"]
+        self.memory_map.set_layout(segments, self._regions)
+        note, role = ("", "muted") if self._regions else ("连接过目标后，按芯片内存布局显示", "muted")
+        for segment in segments:
+            region = region_at(self._regions, segment["address"]) if self._regions else {"kind": "flash"}
+            if region is None or region["kind"] != "flash":
+                note, role = f"{hex_address(segment['address'])} 不在目标的 Flash 内，烧录会被拒绝", "danger"
+                break
+            if not region.get("erasable", True):
+                note, role = f"含 {region['name']} 配置区的地址段，本工具不写入配置区", "danger"
+                break
+        self.map_note.setText(note)
+        set_prop(self.map_note, "role", role)
+        rows = []
+        for segment in segments:
+            region = region_at(self._regions, segment["address"])
+            rows.append(
+                [
+                    hex_address(segment["address"]),
+                    hex_address(segment["address"] + segment["length"] - 1),
+                    human_size(segment["length"]),
+                    region["name"] if region else "—",
+                ]
+            )
+        fill_table(self.segments, rows, mono={0, 1})
+
+    def set_file_state(self, text: str, level: str) -> None:
+        self.file_state.set_state(text, level)
+        self.file_state.setVisible(bool(text))
+
+    # actions
+
+    def set_inputs_enabled(self, enabled: bool) -> None:
+        for widget in (
+            self.choose_button,
+            self.change_button,
+            self.recent_button,
+            self.recent_list,
+            self.base,
+            self.reset_before,
+            self.run_after,
+            self.preserve,
+        ):
+            widget.setEnabled(enabled)
+
+    def set_busy(self, busy: bool) -> None:
+        self.status.setCurrentIndex(1 if busy else 0)
+        if busy:
+            self.result.clear()
+            self.set_progress("准备中…", None)
+            self.elapsed.setText("")
+            self.cancel_button.setEnabled(True)
+        self._sync_status()
+
+    def set_progress(self, phase: str, value: int | None) -> None:
+        self.phase.setText(phase)
+        if value is None:
+            self.progress.setRange(0, 0)
+            self.percent.setText("")
+        else:
+            self.progress.setRange(0, 100)
+            self.progress.setValue(value)
+            self.percent.setText(f"{value}%")
+
+    def set_elapsed(self, seconds: float) -> None:
+        self.elapsed.setText(f"{seconds:.1f} s")
+
+    def set_hint(self, text: str) -> None:
+        self.hint.setText(text)
+
+    def show_banner(self, level: str, title: str, body: str = "") -> None:
+        self.result.show_message(level, title, body)
+        self._sync_status()
+
+    def clear_banner(self) -> None:
+        self.result.clear()
+        self._sync_status()
+
+    def _sync_status(self) -> None:
+        # A result replaces the hint until it is closed; progress always shows.
+        self.status.setVisible(self.status.currentIndex() == 1 or self.result.isHidden())
+
+    def set_drag_active(self, active: bool) -> None:
+        set_prop(self.drop_zone, "active", active)
+        set_prop(self.file_card, "active", active)
 
 
-class MemoryPage(QWidget):
-    requested = Signal(str, dict)
+# --- memory -----------------------------------------------------------------------------------
+
+
+class MemoryPage(Page):
+    read_requested = Signal()
+    write_requested = Signal()
     export_requested = Signal()
 
     def __init__(self, parent=None):
-        super().__init__(parent)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        self.tabs = QTabWidget()
-        read_tab, write_tab = QWidget(), QWidget()
-        read_layout, write_layout = QVBoxLayout(read_tab), QVBoxLayout(write_tab)
-        for inner in [read_layout, write_layout]:
-            inner.setContentsMargins(0, 12, 0, 0)
-            inner.setSpacing(16)
-        self.tabs.addTab(read_tab, "读取与导出")
-        self.tabs.addTab(write_tab, "按地址写入")
-        layout.addWidget(self.tabs, 1)
-        read_box = QGroupBox("按地址读取")
-        read_row = QHBoxLayout(read_box)
-        self.address = QLineEdit("0x00000000")
-        self.length = QLineEdit("0x100")
-        self.read = button("读取", lambda: self.requested.emit("read", {}), primary=True)
-        self.read.setIcon(icon("memory", "#ffffff"))
-        self.export = button("导出 BIN", self.export_requested.emit)
-        self.export.setIcon(icon("save"))
-        self.export.setEnabled(False)
-        read_row.addWidget(QLabel("起始地址"))
-        read_row.addWidget(self.address)
-        read_row.addWidget(QLabel("长度 / 字节"))
-        read_row.addWidget(self.length)
-        read_row.addWidget(self.read)
-        read_row.addWidget(self.export)
-        read_layout.addWidget(read_box)
-        write_box = QGroupBox("按地址写入")
-        form = QFormLayout(write_box)
-        self.write_address = QLineEdit("0x00000000")
-        form.addRow("写入地址", self.write_address)
-        self.write_source = QComboBox()
-        self.write_source.addItems(["十六进制字节", "BIN 文件"])
-        form.addRow("数据来源", self.write_source)
-        self.data = QPlainTextEdit()
-        self.data.setPlaceholderText("例如：01 02 A0 FF，不含 0x 前缀；按字节顺序写入")
-        self.data.setMaximumHeight(66)
-        form.addRow("字节数据", self.data)
-        self.file = FileDropEdit((".bin",))
-        self.file.setPlaceholderText("拖入 BIN 文件，或点击选择")
-        self.file.file_dropped.connect(lambda _: self.write_source.setCurrentIndex(1))
-        bin_row = QHBoxLayout()
-        bin_row.addWidget(self.file)
-        self.browse = button("选择 BIN", self._choose_bin)
-        bin_row.addWidget(self.browse)
-        form.addRow("BIN 文件", bin_row)
-        self.write_source.currentIndexChanged.connect(
-            lambda index: (form.setRowVisible(self.data, index == 0), form.setRowVisible(bin_row, index == 1))
+        super().__init__("内存读写", "按地址读取、导出 Flash / RAM 的内容，或写入少量数据", parent)
+        self._regions: list[dict] = []
+        self.mode = Segmented(["读取", "写入"])
+        self.header_actions.addWidget(self.mode, 0, Qt.AlignmentFlag.AlignBottom)
+        self.views = QStackedWidget()
+        self.views.addWidget(self._build_read())
+        self.views.addWidget(self._build_write())
+        self.mode.changed.connect(self.views.setCurrentIndex)
+        self.body.addWidget(self.views, 1)
+
+    def _build_read(self) -> QWidget:
+        frame, layout = card(margins=(18, 16, 18, 12), spacing=12)
+        toolbar = QHBoxLayout()
+        toolbar.setSpacing(8)
+        self.address = line_edit("0x00000000", mono=True, width=130)
+        watch_number(self.address, "读取地址")
+        self.length = line_edit("0x100", mono=True, width=100)
+        watch_number(self.length, "读取长度")
+        toolbar.addWidget(label("地址", "field"))
+        toolbar.addWidget(self.address)
+        toolbar.addSpacing(6)
+        toolbar.addWidget(label("长度", "field"))
+        toolbar.addWidget(self.length)
+        self.region_button = button(
+            "区域", icon_name="map", variant="ghost", tooltip="跳到某个内存区域的起始地址"
         )
-        form.setRowVisible(bin_row, False)
-        self.preserve = QCheckBox("保留擦除块内未覆盖数据")
-        self.preserve.setChecked(True)
-        form.addRow(self.preserve)
-        self.write = button("预览写入并校验", lambda: self.requested.emit("prepare", {"source": "memory"}))
-        form.addRow(self.write)
-        write_layout.addWidget(write_box)
-        write_layout.addWidget(
-            description(
-                "写入前会暂停目标。Flash 使用擦写算法，RAM 直接写入；"
-                "完成后逐字节校验并保持暂停，可在设备与控制页继续运行。"
-            )
+        self.region_menu = QMenu(self.region_button)
+        self.region_button.setMenu(self.region_menu)
+        toolbar.addWidget(self.region_button)
+        toolbar.addStretch(1)
+        self.copy_button = button("复制", self._copy, icon_name="copy", tooltip="复制表格中的十六进制内容")
+        self.export_button = button(
+            "导出 BIN…", self.export_requested.emit, icon_name="save", tooltip="保存完整读取结果"
         )
-        write_layout.addStretch()
-        self.read_summary = description("输入起始地址和读取长度。支持十进制或 0x 十六进制，单次最多 16 MiB。")
-        read_layout.addWidget(self.read_summary)
+        self.read_button = button("读取", self.read_requested.emit, variant="primary", icon_name="download")
+        self.read_button.setMinimumWidth(88)
+        for widget in (self.copy_button, self.export_button, self.read_button):
+            toolbar.addWidget(widget)
+        layout.addLayout(toolbar)
+        self.summary = label(
+            "地址和长度支持十进制或 0x 十六进制，单次最多 16 MiB。读取不会暂停目标。", "muted", wrap=True
+        )
+        layout.addWidget(self.summary)
         self.model = HexTableModel(self)
         self.table = QTableView()
+        self.table.setObjectName("hexView")
+        self.table.setProperty("flat", True)
+        self.table.setTextElideMode(Qt.TextElideMode.ElideNone)
         self.table.setModel(self.model)
-        self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().hide()
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
-        self.table.setColumnWidth(0, 100)
+        self.table.verticalHeader().setDefaultSectionSize(24)
+        self.table.setShowGrid(False)
+        self.table.setWordWrap(False)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.table.setMinimumHeight(200)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        header.setHighlightSections(False)
+        self.table.setColumnWidth(0, 96)
         for column in range(1, 17):
-            self.table.setColumnWidth(column, 34)
-        self.table.horizontalHeader().setSectionResizeMode(17, QHeaderView.ResizeMode.Stretch)
-        read_layout.addWidget(self.table, 1)
+            self.table.setColumnWidth(column, 30)
+        header.setSectionResizeMode(17, QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(self.table, 1)
+        self._update_region_menu()
+        return frame
 
-    def _choose_bin(self):
-        path, _ = QFileDialog.getOpenFileName(self, "选择原始 BIN 数据", "", "BIN 文件 (*.bin)")
+    def _build_write(self) -> QWidget:
+        page = QWidget()
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(0, 0, 0, 0)
+        frame, layout = card(
+            "按地址写入",
+            "写入前暂停目标。Flash 使用擦写算法，RAM 直接写入；完成后逐字节校验，目标保持暂停。",
+        )
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(12)
+        grid.setColumnStretch(1, 1)
+        self.write_address = line_edit("0x00000000", mono=True, width=150)
+        watch_number(self.write_address, "写入地址")
+        grid.addWidget(label("写入地址", "field"), 0, 0)
+        grid.addWidget(self.write_address, 0, 1, Qt.AlignmentFlag.AlignLeft)
+        self.source = Segmented(["十六进制字节", "BIN 文件"])
+        grid.addWidget(label("数据来源", "field"), 1, 0)
+        grid.addWidget(self.source, 1, 1, Qt.AlignmentFlag.AlignLeft)
+        self.sources = AutoStack()
+        hex_page = QWidget()
+        hex_layout = QVBoxLayout(hex_page)
+        hex_layout.setContentsMargins(0, 0, 0, 0)
+        hex_layout.setSpacing(6)
+        self.data = QPlainTextEdit()
+        self.data.setObjectName("dataInput")
+        self.data.setPlaceholderText("例如：01 02 A0 FF")
+        self.data.setFixedHeight(96)
+        self.data.textChanged.connect(self._check_data)
+        self.data_hint = label("", "muted")
+        hex_layout.addWidget(self.data)
+        hex_layout.addWidget(self.data_hint)
+        self.sources.addWidget(hex_page)
+        file_page = QWidget()
+        file_layout = QHBoxLayout(file_page)
+        file_layout.setContentsMargins(0, 0, 0, 0)
+        file_layout.setSpacing(8)
+        self.file = FileDropEdit((".bin",))
+        self.file.setPlaceholderText("拖入 BIN 文件，或点击右侧选择")
+        self.browse = button("选择…", self._choose_bin, icon_name="folder")
+        file_layout.addWidget(self.file, 1)
+        file_layout.addWidget(self.browse)
+        self.sources.addWidget(file_page)
+        self.source.changed.connect(self.sources.setCurrentIndex)
+        grid.addWidget(label("数据", "field"), 2, 0, Qt.AlignmentFlag.AlignTop)
+        grid.addWidget(self.sources, 2, 1)
+        self.write_preserve = QCheckBox("保留擦除块内未覆盖的数据")
+        self.write_preserve.setChecked(True)
+        self.write_preserve.setToolTip("写入 Flash 时，先读出所涉及擦除块的其余字节，擦写后写回")
+        grid.addWidget(self.write_preserve, 3, 1)
+        layout.addLayout(grid)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.write_button = button(
+            "写入并校验…", self.write_requested.emit, variant="primary", icon_name="upload"
+        )
+        row.addWidget(self.write_button)
+        layout.addLayout(row)
+        outer.addWidget(frame)
+        outer.addStretch(1)
+        self._check_data()
+        return page
+
+    def _check_data(self) -> None:
+        text = self.data.toPlainText()
+        if not text.strip():
+            self.data_hint.setText("按字节顺序写入；空格和换行会被忽略，不要加 0x 前缀")
+            set_prop(self.data_hint, "role", "muted")
+            return
+        try:
+            data = hex_bytes(text)
+        except ToolError as exc:
+            self.data_hint.setText(str(exc))
+            set_prop(self.data_hint, "role", "danger")
+        else:
+            self.data_hint.setText(f"{len(data):,} 字节")
+            set_prop(self.data_hint, "role", "muted")
+
+    def _choose_bin(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "选择要写入的 BIN", self.file.text(), "BIN 文件 (*.bin)")
         if path:
-            self.file.setText(path)
-            self.write_source.setCurrentIndex(1)
+            self.set_write_file(path)
+
+    def set_write_file(self, path: str) -> None:
+        self.mode.setCurrentIndex(1)
+        self.source.setCurrentIndex(1)
+        self.file.setText(native_path(path))
+
+    def _copy(self) -> None:
+        if self.model.raw:
+            QApplication.clipboard().setText(self.model.dump(self.model.PREVIEW_BYTES))
+
+    def set_regions(self, regions: list[dict]) -> None:
+        self._regions = list(regions)
+        self._update_region_menu()
+
+    def _update_region_menu(self) -> None:
+        self.region_menu.clear()
+        for region in self._regions:
+            text = f"{region['name']}    {hex_address(region['start'])} · {human_size(region['length'])}"
+            action = self.region_menu.addAction(text)
+            action.triggered.connect(lambda checked=False, r=region: self._jump(r))
+        if not self._regions:
+            self.region_menu.addAction("连接目标后显示内存区域").setEnabled(False)
+
+    def _jump(self, region: dict) -> None:
+        self.address.setText(hex_address(region["start"]))
+        try:
+            too_long = number(self.length.text()) > region["length"]
+        except ToolError:
+            too_long = True
+        if too_long:
+            self.length.setText(f"0x{min(region['length'], 0x1000):X}")
+
+    def read_params(self) -> dict:
+        address = number(self.address.text(), "读取地址")
+        length = number(self.length.text(), "读取长度")
+        address_range(address, length)
+        return {"address": address, "length": length}
 
     def write_params(self) -> dict:
         params = {
             "kind": "write",
             "address": number(self.write_address.text(), "写入地址"),
-            "preserve": self.preserve.isChecked(),
+            "preserve": self.write_preserve.isChecked(),
         }
-        if self.write_source.currentIndex() == 1:
-            if not self.file.text().strip():
-                raise ToolError("请先选择 BIN 文件")
-            params["path"] = self.file.text().strip()
+        if self.source.currentIndex() == 1:
+            path = self.file.text().strip()
+            if not path:
+                raise ToolError("请先选择要写入的 BIN 文件")
+            params["path"] = path
         else:
             params["data"] = self.data.toPlainText()
+            hex_bytes(params["data"])
         return params
 
+    def show_data(self, address: int, raw: bytes, sha256: str) -> None:
+        self.model.set_data(address, raw)
+        text = f"{range_text(address, len(raw))} · {len(raw):,} 字节 · SHA256 {sha256[:16]}…"
+        if len(raw) > self.model.PREVIEW_BYTES:
+            text += f"\n表格只显示前 {human_size(self.model.PREVIEW_BYTES)}；导出 BIN 可得到完整数据。"
+        self.summary.setText(text)
+        self.summary.setToolTip(f"SHA256：{sha256}")
+        self.table.scrollToTop()
 
-class ErasePage(QWidget):
-    requested = Signal(str, dict)
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(18)
-        box, range_layout = card("范围擦除")
-        range_layout.addWidget(description("只擦除指定地址范围。执行前会列出按完整擦除块对齐后的实际边界。"))
-        form = QFormLayout()
-        form.setSpacing(16)
-        range_layout.addLayout(form)
-        self.address = QLineEdit("0x00000000")
-        self.length = QLineEdit("0x1000")
-        form.addRow("起始地址", self.address)
-        form.addRow("长度 / 字节", self.length)
-        self.erase_range = button(
-            "预览范围擦除", lambda: self.requested.emit("prepare", {"source": "erase_range"})
-        )
-        form.addRow(self.erase_range)
-        layout.addWidget(box)
-        full, full_layout = card("全片擦除")
-        full_layout.addWidget(
-            description(
-                "删除目标的可擦除 Flash 数据，并读回查空。配置区影响取决于芯片算法；此操作不执行 Recover 解锁。"
-            )
-        )
-        self.erase_all = button("预览全片擦除", lambda: self.requested.emit("prepare", {"kind": "erase_all"}))
-        self.erase_all.setProperty("danger", True)
-        full_row = QHBoxLayout()
-        full_row.addWidget(self.erase_all)
-        full_row.addStretch()
-        full_layout.addLayout(full_row)
-        layout.addWidget(full)
-        layout.addWidget(description("擦除后目标保持暂停。所有擦除操作均需核对范围后确认。"))
-        layout.addStretch()
+    def set_result_actions_enabled(self, enabled: bool) -> None:
+        self.copy_button.setEnabled(enabled and bool(self.model.raw))
+        self.export_button.setEnabled(enabled and bool(self.model.raw))
 
 
-class DevicePage(QWidget):
-    requested = Signal(str, dict)
+# --- erase ------------------------------------------------------------------------------------
+
+
+class ErasePage(Page):
+    erase_range_requested = Signal()
+    erase_all_requested = Signal()
 
     def __init__(self, parent=None):
-        super().__init__(parent)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(18)
-        self.detail = QLabel("连接后显示目标信息和内存布局。")
-        self.detail.setWordWrap(True)
-        layout.addWidget(self.detail)
+        super().__init__("擦除", "执行前列出按擦除块对齐后的实际范围，确认后才会擦除", parent)
+        self._regions: list[dict] = []
+        frame, layout = card("范围擦除", "只擦除指定范围；没有对齐到擦除块的范围会扩展到完整的块。")
         row = QHBoxLayout()
-        self.controls = []
-        for text, action in [
-            ("复位运行", "reset"),
-            ("复位并暂停", "reset_halt"),
-            ("暂停", "halt"),
-            ("继续运行", "resume"),
-        ]:
+        row.setSpacing(8)
+        self.address = line_edit("0x00000000", mono=True, width=140)
+        watch_number(self.address, "擦除地址")
+        self.length = line_edit("0x1000", mono=True, width=120)
+        watch_number(self.length, "擦除长度")
+        row.addWidget(label("起始地址", "field"))
+        row.addWidget(self.address)
+        row.addSpacing(10)
+        row.addWidget(label("长度", "field"))
+        row.addWidget(self.length)
+        row.addStretch(1)
+        layout.addLayout(row)
+        preview = QHBoxLayout()
+        preview.setSpacing(8)
+        self.preview_icon = QLabel()
+        icons.bind(self.preview_icon, "info", "text_muted", size=16)
+        preview.addWidget(self.preview_icon, 0, Qt.AlignmentFlag.AlignTop)
+        self.preview = label("", "hint", wrap=True)
+        preview.addWidget(self.preview, 1)
+        layout.addLayout(preview)
+        actions = QHBoxLayout()
+        actions.addStretch(1)
+        self.erase_range_button = button(
+            "擦除范围…", self.erase_range_requested.emit, variant="danger", icon_name="erase"
+        )
+        actions.addWidget(self.erase_range_button)
+        layout.addLayout(actions)
+        self.body.addWidget(frame)
+
+        frame, layout = card("整片擦除", "擦除目标上全部可擦除的 Flash（如 RRAM），完成后读回查空。")
+        for text in (
+            "这不是 Recover / 解锁操作，不会解除 APPROTECT 等读保护",
+            "UICR 等配置区是否受影响，取决于芯片的烧写算法",
+            "擦除后目标保持暂停；开始后取消可能留下部分擦除的内容",
+        ):
+            line = QHBoxLayout()
+            line.setSpacing(8)
+            line.addWidget(label("•", "muted"), 0, Qt.AlignmentFlag.AlignTop)
+            line.addWidget(label(text, "hint", wrap=True), 1)
+            layout.addLayout(line)
+        actions = QHBoxLayout()
+        actions.addStretch(1)
+        self.erase_all_button = button(
+            "整片擦除…", self.erase_all_requested.emit, variant="danger", icon_name="erase"
+        )
+        actions.addWidget(self.erase_all_button)
+        layout.addLayout(actions)
+        self.body.addWidget(frame)
+        self.body.addStretch(1)
+        self.address.textChanged.connect(self._update_preview)
+        self.length.textChanged.connect(self._update_preview)
+        self._update_preview()
+
+    def set_regions(self, regions: list[dict]) -> None:
+        self._regions = list(regions)
+        self._update_preview()
+
+    def range_params(self) -> dict:
+        address = number(self.address.text(), "擦除地址")
+        length = number(self.length.text(), "擦除长度")
+        address_range(address, length)
+        return {"kind": "erase_range", "address": address, "length": length}
+
+    def _update_preview(self) -> None:
+        try:
+            params = self.range_params()
+        except ToolError as exc:
+            self._set_preview(str(exc), "danger")
+            return
+        address, length = params["address"], params["length"]
+        requested = f"{range_text(address, length)}（{length:,} 字节）"
+        if not self._regions:
+            self._set_preview(f"请求擦除 {requested}。连接目标后显示对齐到擦除块的实际范围。", "hint")
+            return
+        region = region_at(self._regions, address)
+        if region is None or region["kind"] != "flash" or not region["erasable"]:
+            self._set_preview(f"{hex_address(address)} 不在可擦除的 Flash 区域内。", "danger")
+            return
+        end = region["start"] + region["length"]
+        if address + length > end:
+            self._set_preview(f"范围超出 {region['name']} 的末尾 {hex_address(end - 1)}。", "danger")
+            return
+        block = region["blocksize"] or 1
+        start = address // block * block
+        stop = min(end, -(-(address + length) // block) * block)
+        text = (
+            f"预计擦除 {range_text(start, stop - start)}，共 {human_size(stop - start)}"
+            f"（{(stop - start) // block} 个 {human_size(block)} 擦除块）· {region['name']}"
+        )
+        if (start, stop) != (address, address + length):
+            text += f"。请求的 {requested} 已扩展到完整擦除块"
+        self._set_preview(text + "。", "hint")
+
+    def _set_preview(self, text: str, role: str) -> None:
+        self.preview.setText(text)
+        set_prop(self.preview, "role", role)
+        icons.rebind(
+            self.preview_icon,
+            "alert" if role == "danger" else "info",
+            "danger" if role == "danger" else "text_muted",
+        )
+
+
+# --- device -----------------------------------------------------------------------------------
+
+
+class DevicePage(Page):
+    connect_requested = Signal()
+    refresh_requested = Signal()
+    control_requested = Signal(str)
+
+    FIELDS = (
+        ("probe", "探针"),
+        ("probe_id", "探针 ID"),
+        ("backend", "后端"),
+        ("frequency", "SWD 时钟"),
+        ("connect_mode", "连接模式"),
+        ("reset_type", "复位方式"),
+    )
+    CONTROLS = (
+        ("复位运行", "reset", "reset", "按所选复位方式复位目标，然后运行"),
+        ("复位并暂停", "reset_halt", "reset", "复位后停在第一条指令"),
+        ("暂停", "halt", "pause", "暂停内核"),
+        ("继续运行", "resume", "play", "从当前位置继续运行"),
+    )
+
+    def __init__(self, parent=None):
+        super().__init__("设备与控制", "目标信息、内存布局，以及复位、暂停等运行控制", parent)
+        self.views = AutoStack()
+        self.views.addWidget(self._build_empty())
+        self.views.addWidget(self._build_info())
+        self.body.addWidget(self.views)
+        self.body.addStretch(1)
+
+    def _build_empty(self) -> QWidget:
+        frame, layout = card(margins=(24, 40, 24, 40), spacing=10)
+        badge = QLabel()
+        badge.setObjectName("fileBadge")
+        badge.setFixedSize(56, 56)
+        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        icons.bind(badge, "chip", "accent", size=26)
+        layout.addWidget(badge, 0, Qt.AlignmentFlag.AlignHCenter)
+        title = label("未连接目标", "heading")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(title)
+        note = label("连接后可以查看芯片信息与内存布局，并执行复位、暂停和继续运行。", "muted", wrap=True)
+        note.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(note)
+        layout.addSpacing(6)
+        self.connect_button = button(
+            "连接目标", self.connect_requested.emit, variant="primary", icon_name="plug"
+        )
+        layout.addWidget(self.connect_button, 0, Qt.AlignmentFlag.AlignHCenter)
+        return frame
+
+    def _build_info(self) -> QWidget:
+        page = QWidget()
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(16)
+        frame, layout = card(spacing=16)
+        head = QHBoxLayout()
+        head.setSpacing(14)
+        badge = QLabel()
+        badge.setObjectName("fileBadge")
+        badge.setFixedSize(44, 44)
+        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        icons.bind(badge, "chip", "accent", size=22)
+        head.addWidget(badge)
+        self.name = label("", "name")
+        head.addWidget(self.name)
+        self.state_pill = Pill("", "neutral")
+        self.state_pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        head.addWidget(self.state_pill)
+        head.addStretch(1)
+        self.refresh_button = button(
+            "刷新", self.refresh_requested.emit, variant="ghost", icon_name="refresh"
+        )
+        head.addWidget(self.refresh_button)
+        layout.addLayout(head)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(28)
+        grid.setVerticalSpacing(12)
+        self.fields: dict[str, QLabel] = {}
+        for index, (key, title) in enumerate(self.FIELDS):
+            box = QVBoxLayout()
+            box.setSpacing(3)
+            box.addWidget(label(title, "key"))
+            value = label("—", "monoStrong" if key == "probe_id" else None)
+            value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            box.addWidget(value)
+            self.fields[key] = value
+            grid.addLayout(box, index // 3, index % 3)
+        for column in range(3):
+            grid.setColumnStretch(column, 1)
+        layout.addLayout(grid)
+        layout.addWidget(divider())
+        controls = QHBoxLayout()
+        controls.setSpacing(8)
+        controls.addWidget(label("运行控制", "field"))
+        controls.addSpacing(6)
+        self.controls: list = []
+        for text, action, glyph, tip in self.CONTROLS:
             control = button(
-                text, lambda checked=False, a=action: self.requested.emit("control", {"action": a})
+                text,
+                lambda checked=False, a=action: self.control_requested.emit(a),
+                icon_name=glyph,
+                tooltip=tip,
             )
             self.controls.append(control)
-            control.setIcon(
-                icon("refresh" if action.startswith("reset") else "play" if action == "resume" else "device")
-            )
-            row.addWidget(control)
-        self.refresh = button("刷新状态", lambda: self.requested.emit("info", {}))
-        row.addWidget(self.refresh)
-        layout.addLayout(row)
+            controls.addWidget(control)
+        controls.addStretch(1)
+        layout.addLayout(controls)
         layout.addWidget(
-            description(
-                "复位方式在高级连接设置中选择；硬件复位需要正确连接 NRST。"
-                "烧录、写入和擦除会暂停目标；普通读取保持当前运行状态。"
+            label(
+                "复位方式在连接设置中选择；硬件复位需要接好 nRESET。烧录、写入和擦除会暂停目标，普通读取不会。",
+                "muted",
+                wrap=True,
             )
         )
-        self.regions = QTableWidget(0, 6)
-        self.regions.setHorizontalHeaderLabels(["区域", "类型", "起始地址", "结束地址", "大小", "擦除块"])
-        self.regions.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.regions.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.regions.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.regions.verticalHeader().hide()
-        layout.addWidget(self.regions, 1)
+        outer.addWidget(frame)
+        regions, regions_layout = card("内存布局", spacing=10)
+        self.regions = flat_table(["区域", "类型", "起始地址", "结束地址", "大小", "擦除块"])
+        regions_layout.addWidget(self.regions)
+        outer.addWidget(regions)
+        return page
 
-    def show_info(self, data: dict):
-        self.detail.setText(
-            f"{data['target']}  ·  {data['backend']}\n探针：{data['probe_id']}  ·  状态：{data['state']}"
-        )
-        self.regions.setRowCount(len(data["regions"]))
-        for row, region in enumerate(data["regions"]):
-            values = [
+    def show_info(self, info: dict) -> None:
+        self.views.setCurrentIndex(1)
+        self.name.setText(info.get("target", ""))
+        self.set_state(info.get("state", ""))
+        values = {
+            "probe": info.get("probe") or "—",
+            "probe_id": info.get("probe_id") or "—",
+            "backend": info.get("backend") or "—",
+            "frequency": frequency_text(info["frequency"]) if info.get("frequency") else "—",
+            "connect_mode": option_text(CONNECT_MODES, info.get("connect_mode")),
+            "reset_type": option_text(RESET_TYPES, info.get("reset_type")),
+        }
+        for key, value in values.items():
+            self.fields[key].setText(value)
+        kinds = {"flash": "Flash", "ram": "RAM"}
+        rows = [
+            [
                 region["name"],
-                region["kind"],
-                f"0x{region['start']:08X}",
-                f"0x{region['start'] + region['length'] - 1:08X}",
-                f"{region['length']:,}",
-                f"{region['blocksize']:,}" if region["erasable"] else "不可擦除",
+                kinds.get(region["kind"], region["kind"]),
+                hex_address(region["start"]),
+                hex_address(region["start"] + region["length"] - 1),
+                human_size(region["length"]),
+                human_size(region["blocksize"]) if region.get("erasable") else "不可擦除",
             ]
-            for column, value in enumerate(values):
-                self.regions.setItem(row, column, QTableWidgetItem(value))
+            for region in info.get("regions", [])
+        ]
+        fill_table(self.regions, rows, mono={2, 3}, max_rows=12)
+
+    def set_state(self, state: str) -> None:
+        text, level = state_label(state)
+        self.state_pill.set_state(text, level)
+
+    def show_disconnected(self) -> None:
+        self.views.setCurrentIndex(0)
+
+
+# --- confirmation -----------------------------------------------------------------------------
+
+
+class PlanDialog(QDialog):
+    """Shows the real, aligned ranges of a write or erase before anything changes."""
+
+    TITLES = {
+        "program": "确认烧录",
+        "write": "确认按地址写入",
+        "erase_range": "确认范围擦除",
+        "erase_all": "确认整片擦除",
+    }
+
+    def __init__(self, plan: dict, device: dict, demo: bool = False, parent=None):
+        super().__init__(parent)
+        kind = plan["kind"]
+        erase = kind.startswith("erase")
+        self.setWindowTitle(self.TITLES[kind])
+        self.setMinimumWidth(580)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 22, 24, 20)
+        layout.setSpacing(16)
+        head = QHBoxLayout()
+        head.setSpacing(14)
+        badge = QLabel()
+        badge.setObjectName("fileBadge")
+        badge.setProperty("tone", "danger" if erase else "accent")
+        badge.setFixedSize(44, 44)
+        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        icons.bind(badge, "erase" if erase else "upload", "danger" if erase else "accent", size=22)
+        head.addWidget(badge, 0, Qt.AlignmentFlag.AlignTop)
+        titles = QVBoxLayout()
+        titles.setSpacing(3)
+        titles.addWidget(label(self.TITLES[kind], "heading"))
+        probe = device.get("probe_id", "")
+        titles.addWidget(
+            label(f"{device.get('target', '')} · 探针 {short_id(probe)}" if probe else "", "muted")
+        )
+        head.addLayout(titles, 1)
+        layout.addLayout(head)
+
+        details, details_layout = card(margins=(18, 14, 18, 14), spacing=10)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(18)
+        grid.setVerticalSpacing(10)
+        grid.setColumnStretch(1, 1)
+        for row, (key, value, mono) in enumerate(self.rows(plan)):
+            grid.addWidget(label(key, "key"), row, 0, Qt.AlignmentFlag.AlignTop)
+            text = label(value, "monoStrong" if mono else None, wrap=True)
+            text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            grid.addWidget(text, row, 1)
+        details_layout.addLayout(grid)
+        layout.addWidget(details)
+
+        warning = Banner(closable=False)
+        warning.show_message("warning", *self.warning(plan))
+        layout.addWidget(warning)
+        if demo:
+            layout.addWidget(
+                label("模拟模式：本操作只作用于内存中的模拟数据，不访问硬件。", "muted", wrap=True)
+            )
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        self.cancel_button = button("取消", self.reject)
+        self.confirm_button = button(
+            "确认擦除" if erase else "确认写入",
+            self.accept,
+            variant="danger" if erase else "primary",
+            icon_name="erase" if erase else "upload",
+        )
+        # Enter should never confirm a destructive action by accident.
+        self.cancel_button.setDefault(True)
+        self.confirm_button.setAutoDefault(False)
+        buttons.addWidget(self.cancel_button)
+        buttons.addWidget(self.confirm_button)
+        layout.addLayout(buttons)
+        # Wrapped labels make the default height a guess; fit it to the real width instead.
+        self.resize(self.minimumWidth(), layout.totalHeightForWidth(self.minimumWidth()))
+
+    @staticmethod
+    def rows(plan: dict) -> list[tuple[str, str, bool]]:
+        kind = plan["kind"]
+        rows = []
+        if "segments" in plan:
+            rows.append(("数据", f"{plan['name']} · {plan['size']:,} 字节", False))
+            rows.append(("SHA256", plan["sha256"], True))
+            rows.append(("写入范围", ranges_text(plan["segments"]), True))
+        if plan.get("erase_ranges"):
+            rows.append(("擦除范围", ranges_text(plan["erase_ranges"]), True))
+            rows.append(
+                ("擦除合计", f"{human_size(plan['erase_bytes'])}（{plan['erase_bytes']:,} 字节）", False)
+            )
+        if kind == "erase_range" and plan.get("requested_address") is not None:
+            address = number(plan["requested_address"])
+            length = number(plan["requested_length"])
+            rows.append(("请求范围", f"{range_text(address, length)}（{length:,} 字节）", True))
+        if kind in {"program", "write"}:
+            if plan.get("memory_kind") == "flash":
+                rows.append(
+                    (
+                        "未覆盖字节",
+                        "先读出，擦写后写回" if plan.get("preserve") else "不保留，可能变为 0xFF",
+                        False,
+                    )
+                )
+            rows.append(("完成后", "复位运行" if plan.get("run_after") else "目标保持暂停", False))
+        else:
+            rows.append(("完成后", "读回查空，目标保持暂停", False))
+        return rows
+
+    @staticmethod
+    def warning(plan: dict) -> tuple[str, str]:
+        kind = plan["kind"]
+        if kind == "erase_all":
+            return (
+                "全部可擦除 Flash 将被清空",
+                "这不是 Recover 解锁；UICR 等配置区是否受影响取决于芯片烧写算法。开始后取消可能留下部分擦除的内容。",
+            )
+        if kind == "erase_range":
+            return (
+                "范围内的数据将被删除",
+                "请核对上面已对齐到擦除块的边界。开始后取消可能留下部分擦除的内容。",
+            )
+        if plan.get("memory_kind") == "ram":
+            return "将直接写入 RAM", "写入前会暂停目标；完成后保持暂停，可在设备页继续运行。"
+        return "写入会先擦除涉及的擦除块", "开始后取消可能留下不完整的内容。"

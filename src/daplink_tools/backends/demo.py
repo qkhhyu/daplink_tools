@@ -18,10 +18,15 @@ class DemoBackend:
         self.config = None
         self.state = "RUNNING"
         self._regions = [
-            Region("RRAM (模拟)", 0, 0x17D000, "flash", erasable=True, blocksize=4096),
-            Region("RAM (模拟)", 0x20000000, 0x40000, "ram"),
+            Region("RRAM", 0, 0x17D000, "flash", erasable=True, blocksize=4096),
+            Region("UICR", 0x00FFD000, 0x1000, "flash", writable=False, blocksize=4),
+            Region("RAM", 0x20000000, 0x40000, "ram"),
         ]
-        self._memory = {0: bytearray(b"\xff" * 0x17D000), 0x20000000: bytearray(0x40000)}
+        self._memory = {
+            0: bytearray(b"\xff" * 0x17D000),
+            0x00FFD000: bytearray(b"\xff" * 0x1000),
+            0x20000000: bytearray(0x40000),
+        }
 
     def discover(self) -> list[dict]:
         return [{"id": "DEMO-CMSIS-DAP-001", "description": "模拟探针 · 不访问硬件"}]
@@ -45,6 +50,10 @@ class DemoBackend:
             "backend": "DEMO · 不访问硬件",
             "target": "nRF54L15 (模拟)",
             "probe_id": "DEMO-CMSIS-DAP-001",
+            "probe": "模拟探针 · 不访问硬件",
+            "frequency": self.config.frequency if self.config else 0,
+            "connect_mode": self.config.connect_mode if self.config else "",
+            "reset_type": self.config.reset_type if self.config else "",
             "state": self.state,
             "regions": [region.to_dict() for region in self._regions],
             "capabilities": ["program", "verify", "read", "write", "erase_range", "erase_all", "control"],

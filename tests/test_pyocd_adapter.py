@@ -44,21 +44,51 @@ def test_probe_selection_never_uses_partial_match(monkeypatch):
         PyOcdBackend().connect(ConnectionConfig(probe_id="ABC"))
 
 
-def test_nrf54_workaround_uses_one_valid_buffer():
+ALGO = {"load_address": 0x20000000, "instructions": [0] * 40, "begin_stack": 0x20000300}
+
+
+def prepare_buffers(buffers, ram_length=0x40000):
     region = FlashRegion(start=0, length=0x10000, blocksize=0x1000)
-    flash = SimpleNamespace(
-        page_buffers=[0x20001000, 0x20001004],
-        flash_algo={"load_address": 0x20000000, "instructions": [0] * 40, "begin_stack": 0x20000300},
-    )
+    flash = SimpleNamespace(page_buffers=list(buffers), flash_algo=dict(ALGO), double_buffer_supported=True)
     region.flash = flash
     backend = PyOcdBackend()
     backend.config = ConnectionConfig(probe_id="mock")
     backend.session = SimpleNamespace(
-        target=SimpleNamespace(memory_map=MemoryMap(region, RamRegion(start=0x20000000, length=0x40000)))
+        target=SimpleNamespace(memory_map=MemoryMap(region, RamRegion(start=0x20000000, length=ram_length)))
     )
-    backend._prepare_flash(OperationContext())
+    events = []
+    backend._prepare_flash(OperationContext(emit=events.append))
+    return flash, [event["message"] for event in events]
+
+
+@pytest.mark.parametrize(
+    "buffers",
+    [[0x20001000, 0x20001004], [0x200000B0, 0x200000B4]],
+    ids=["nrf54l15-overlapping", "nrf54lm20a-inside-stack"],
+)
+def test_unsafe_page_buffers_move_after_the_algorithm_and_keep_double_buffering(buffers):
+    flash, messages = prepare_buffers(buffers)
+    assert flash.page_buffers == [0x20001000, 0x20002000]
+    assert flash.double_buffer_supported is True
+    assert "页缓冲兼容处理" in messages[0]
+
+
+def test_valid_page_buffers_are_left_alone():
+    flash, messages = prepare_buffers([0x20003000, 0x20004000])
+    assert flash.page_buffers == [0x20003000, 0x20004000]
+    assert flash.double_buffer_supported is True
+    assert not messages
+
+
+def test_small_ram_falls_back_to_one_page_buffer():
+    flash, _ = prepare_buffers([0x20001000, 0x20001004], ram_length=0x2000)
     assert flash.page_buffers == [0x20001000]
     assert flash.double_buffer_supported is False
+
+
+def test_programming_is_refused_when_no_page_buffer_fits():
+    with pytest.raises(ToolError, match="页缓冲区"):
+        prepare_buffers([0x20001000, 0x20001004], ram_length=0x1000)
 
 
 def test_unerasable_configuration_region_is_excluded_from_full_erase():
@@ -81,7 +111,7 @@ def test_programming_forces_sector_strategy_and_neighbor_preservation(monkeypatc
     monkeypatch.setattr("pyocd.flash.loader.MemoryLoader", factory)
     backend = PyOcdBackend()
     backend.config = ConnectionConfig(probe_id="mock", target="cortex_m")
-    backend.session = SimpleNamespace(target=Mock())
+    backend.session = SimpleNamespace(target=Mock(memory_map=MemoryMap()))
     backend.program((Segment(0x1000, b"1234"),), True, OperationContext())
     options = factory.call_args.kwargs
     assert options["chip_erase"] == "sector"
@@ -91,25 +121,30 @@ def test_programming_forces_sector_strategy_and_neighbor_preservation(monkeypatc
     loader.commit.assert_called_once()
 
 
-@pytest.mark.parametrize("preserve", [True, False])
-def test_nrf54_real_loader_programs_multiple_pages_in_single_buffer_mode(monkeypatch, preserve):
-    """Use pyOCD's real loader/builder; replace only target transfers and algorithm execution."""
+def simulated_nrf54(monkeypatch, memory: bytearray):
+    """pyOCD's real Flash, loader and builder for nRF54L15 on a simulated target.
+
+    Only probe transfers and algorithm execution are replaced. As on the chip, the algorithm reads
+    its page buffer while it runs, that is after the builder has loaded the next page.
+    """
     from pyocd.flash.flash import Flash
     from pyocd.target.builtin.target_nRF54L15 import FLASH_ALGO
 
-    from daplink_tools.core.models import Segment
+    ram = bytearray(0x40000)
 
-    memory = bytearray(b"\xff" * 0x10000)
-    memory[0], memory[0x2FFF] = 0x11, 0x22
+    def write(address, data):
+        assert 0x20000000 <= address and address + len(data) <= 0x20040000, f"write to 0x{address:08X}"
+        ram[address - 0x20000000 : address - 0x20000000 + len(data)] = bytes(data)
+
     region = FlashRegion(start=0, length=len(memory), blocksize=4096)
     target = SimpleNamespace(
-        memory_map=MemoryMap(region, RamRegion(start=0x20000000, length=0x40000)),
+        memory_map=MemoryMap(region, RamRegion(start=0x20000000, length=len(ram))),
         selected_core=SimpleNamespace(node_name=None),
         debug_sequence_delegate=None,
         halt=Mock(),
         flush=Mock(),
         read_memory_block8=lambda address, size: list(memory[address : address + size]),
-        write_memory_block8=Mock(),
+        write_memory_block8=write,
     )
     session = SimpleNamespace(
         target=target,
@@ -120,29 +155,59 @@ def test_nrf54_real_loader_programs_multiple_pages_in_single_buffer_mode(monkeyp
     target.session = session
     flash = Flash(target, deepcopy(FLASH_ALGO))
     flash.region, region.flash = region, flash
-    assert flash.is_double_buffering_supported  # Cached before the compatibility fix runs.
-    for name in ("init", "uninit", "cleanup", "start_program_page_with_buffer"):
+    for name in ("init", "uninit", "cleanup"):
         monkeypatch.setattr(flash, name, Mock())
-    monkeypatch.setattr(flash, "wait_for_completion", Mock(return_value=0))
+    started, running = [], []
+
+    def start(buffer_number, address):
+        started.append(address)
+        running.append((flash.page_buffers[buffer_number], address))
+
+    def complete(timeout=None):
+        buffer, address = running.pop()
+        memory[address : address + 4096] = ram[buffer - 0x20000000 : buffer - 0x20000000 + 4096]
+        return 0
 
     def erase_sector(address):
         memory[address : address + 4096] = b"\xff" * 4096
 
-    programmed = []
-
     def program_page(address, data):
         memory[address : address + len(data)] = bytes(data)
-        programmed.append(address)
 
+    monkeypatch.setattr(flash, "start_program_page_with_buffer", start)
+    monkeypatch.setattr(flash, "wait_for_completion", complete)
     monkeypatch.setattr(flash, "erase_sector", erase_sector)
     monkeypatch.setattr(flash, "program_page", program_page)
     backend = PyOcdBackend()
     backend.config, backend.session = ConnectionConfig(probe_id="mock"), session
+    return backend, flash, started
+
+
+def test_simulated_target_reproduces_the_overlapping_buffer_corruption(monkeypatch):
+    from daplink_tools.core.models import Segment
+
+    memory = bytearray(b"\xff" * 0x10000)
+    backend, flash, _ = simulated_nrf54(monkeypatch, memory)
+    assert flash.page_buffers[1] - flash.page_buffers[0] == 4  # pyOCD's own nRF54L15 layout
+    monkeypatch.setattr(backend, "_prepare_flash", lambda ctx: None)
+    payload = bytes(range(256)) * 32
+    backend.program((Segment(0, payload),), False, OperationContext())
+    assert memory[: len(payload)] != payload
+
+
+@pytest.mark.parametrize("preserve", [True, False])
+def test_nrf54_programs_correctly_with_relocated_double_buffers(monkeypatch, preserve):
+    from daplink_tools.core.models import Segment
+
+    memory = bytearray(b"\xff" * 0x10000)
+    memory[0], memory[0x2FFF] = 0x11, 0x22
+    backend, flash, started = simulated_nrf54(monkeypatch, memory)
     payload = bytes(range(256)) * 32 + b"last page"
-    for _ in range(2):  # Subsequent operations must remain single-buffered too.
+    for _ in range(2):  # Later operations must stay correct too.
         backend.program((Segment(8, payload),), preserve, OperationContext())
         assert memory[8 : 8 + len(payload)] == payload
         assert memory[0] == (0x11 if preserve else 0xFF)
         assert memory[0x2FFF] == (0x22 if preserve else 0xFF)
-    assert programmed == [0, 4096, 8192] * 2
-    target.write_memory_block8.assert_not_called()
+    assert flash.page_buffers == [0x20001000, 0x20002000]
+    assert flash.is_double_buffering_supported
+    assert started == [0, 4096, 8192] * 2  # The double-buffered path really ran.

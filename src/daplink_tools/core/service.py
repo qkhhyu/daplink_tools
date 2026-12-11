@@ -53,6 +53,12 @@ class OperationService:
             region = next((r for r in self.backend.regions() if r.start <= address < r.end), None)
             if region is None or region.kind not in {"flash", "ram"}:
                 raise ToolError(f"0x{address:08X} 不属于支持的 Flash / RAM 区域；首版禁止外设寄存器访问")
+            if write and region.kind == "flash" and not region.erasable:
+                raise ToolError(
+                    f"0x{address:08X} 位于不可擦除的配置区 {region.name}"
+                    f"（0x{region.start:08X}–0x{region.end - 1:08X}），本工具不写入配置区。"
+                    "如果镜像带有该段，请在构建时去掉，或改用 flash_daplink.bat 烧录。"
+                )
             if not region.readable or (write and not region.writable):
                 raise ToolError(f"区域 {region.name} 不支持本次操作")
             found.append(region)

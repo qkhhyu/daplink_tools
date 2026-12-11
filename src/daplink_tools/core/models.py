@@ -52,7 +52,7 @@ def hex_bytes(value: str) -> bytes:
 class ConnectionConfig:
     probe_id: str = ""
     target: str = "nrf54l"
-    frequency: int = 1_000_000
+    frequency: int = 10_000_000
     connect_mode: str = "attach"
     reset_type: str = "default"
     pack: str = ""

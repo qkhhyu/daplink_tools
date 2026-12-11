@@ -151,3 +151,17 @@ def test_flash_download_rejects_ram_segment(service, tmp_path):
     path.write_bytes(b"1234")
     with pytest.raises(ToolError, match="RAM"):
         service.prepare({"kind": "program", "path": str(path), "base_address": 0x20000000})
+
+
+def test_configuration_region_is_refused_with_a_clear_reason(service, tmp_path):
+    from intelhex import IntelHex
+
+    image = IntelHex()
+    image.puts(0x0, b"\x01\x02\x03\x04")
+    image.puts(0x00FFD000, b"\xff\xff\xff\xfe")  # e.g. an APPROTECT word left in a merged image
+    path = tmp_path / "with-uicr.hex"
+    image.write_hex_file(str(path))
+    with pytest.raises(ToolError, match="配置区 UICR"):
+        service.prepare({"kind": "program", "path": str(path)})
+    with pytest.raises(ToolError, match="配置区 UICR"):
+        service.prepare({"kind": "write", "address": 0x00FFD000, "data": "00 00 00 00"})
