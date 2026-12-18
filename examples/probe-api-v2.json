@@ -1,0 +1,431 @@
+{
+  "version": 1,
+  "status": "planned",
+  "description": "多探针 F1 离线接口夹具，全部设备为虚构示例，不表示真实后端已实现。",
+  "requests": {
+    "jlink_connection": {
+      "backend": "pyocd",
+      "probe_type": "jlink",
+      "probe_id": "123456789",
+      "target": "nrf54l",
+      "frequency": 1000000,
+      "connect_mode": "attach",
+      "reset_type": "default",
+      "pack": ""
+    },
+    "legacy_connection": {
+      "probe_id": "DEMO-CMSIS-DAP-001",
+      "target": "nrf54l",
+      "frequency": 1000000,
+      "connect_mode": "attach",
+      "reset_type": "default",
+      "pack": ""
+    }
+  },
+  "connected_info": {
+    "backend": "pyOCD（离线协议示例）",
+    "backend_id": "pyocd",
+    "target": "nRF54L15",
+    "state": "RUNNING",
+    "actual_frequency": null,
+    "transport_capabilities": [
+      "swd"
+    ],
+    "regions": [
+      {
+        "name": "RRAM",
+        "start": 0,
+        "length": 1560576,
+        "kind": "flash",
+        "readable": true,
+        "writable": true,
+        "erasable": true,
+        "blocksize": 4096
+      },
+      {
+        "name": "RAM",
+        "start": 536870912,
+        "length": 262144,
+        "kind": "ram",
+        "readable": true,
+        "writable": true,
+        "erasable": false,
+        "blocksize": 0
+      }
+    ],
+    "capabilities": [
+      "program",
+      "verify",
+      "read",
+      "write",
+      "erase_range",
+      "erase_all",
+      "control",
+      "rtt"
+    ]
+  },
+  "scenarios": {
+    "mixed": {
+      "description": "CMSIS-DAP 与 J-Link 同时存在",
+      "discovery": {
+        "probe_schema": 2,
+        "backend": "pyocd",
+        "probes": [
+          {
+            "id": "cmsisdap:DEMO-CMSIS-DAP-001",
+            "backend": "pyocd",
+            "probe_type": "cmsisdap",
+            "serial_number": "DEMO-CMSIS-DAP-001",
+            "description": "CMSIS-DAP 示例探针",
+            "vendor": "示例设备",
+            "connectable": true,
+            "unavailable_code": null,
+            "message": "",
+            "transport_capabilities": [
+              "swd"
+            ],
+            "simulated": true
+          },
+          {
+            "id": "jlink:123456789",
+            "backend": "pyocd",
+            "probe_type": "jlink",
+            "serial_number": "123456789",
+            "description": "J-Link 示例探针",
+            "vendor": "SEGGER",
+            "connectable": true,
+            "unavailable_code": null,
+            "message": "",
+            "transport_capabilities": [
+              "swd"
+            ],
+            "simulated": true
+          }
+        ],
+        "targets": [
+          "nrf54l",
+          "cortex_m"
+        ],
+        "drivers": [
+          {
+            "backend": "pyocd",
+            "probe_type": "cmsisdap",
+            "state": "available",
+            "code": null,
+            "message": ""
+          },
+          {
+            "backend": "pyocd",
+            "probe_type": "jlink",
+            "state": "available",
+            "code": null,
+            "message": ""
+          }
+        ]
+      }
+    },
+    "jlink_only": {
+      "description": "只有 J-Link，目标型号需要选择",
+      "discovery": {
+        "probe_schema": 2,
+        "backend": "pyocd",
+        "probes": [
+          {
+            "id": "jlink:123456789",
+            "backend": "pyocd",
+            "probe_type": "jlink",
+            "serial_number": "123456789",
+            "description": "J-Link 示例探针",
+            "vendor": "SEGGER",
+            "connectable": true,
+            "unavailable_code": null,
+            "message": "",
+            "transport_capabilities": [
+              "swd"
+            ],
+            "simulated": true
+          }
+        ],
+        "targets": [
+          "nrf54l",
+          "cortex_m"
+        ],
+        "drivers": [
+          {
+            "backend": "pyocd",
+            "probe_type": "cmsisdap",
+            "state": "available",
+            "code": null,
+            "message": ""
+          },
+          {
+            "backend": "pyocd",
+            "probe_type": "jlink",
+            "state": "available",
+            "code": null,
+            "message": ""
+          }
+        ]
+      }
+    },
+    "missing_sdk": {
+      "description": "J-Link SDK 缺失，CMSIS-DAP 仍可使用",
+      "discovery": {
+        "probe_schema": 2,
+        "backend": "pyocd",
+        "probes": [
+          {
+            "id": "cmsisdap:DEMO-CMSIS-DAP-001",
+            "backend": "pyocd",
+            "probe_type": "cmsisdap",
+            "serial_number": "DEMO-CMSIS-DAP-001",
+            "description": "CMSIS-DAP 示例探针",
+            "vendor": "示例设备",
+            "connectable": true,
+            "unavailable_code": null,
+            "message": "",
+            "transport_capabilities": [
+              "swd"
+            ],
+            "simulated": true
+          }
+        ],
+        "targets": [
+          "nrf54l",
+          "cortex_m"
+        ],
+        "drivers": [
+          {
+            "backend": "pyocd",
+            "probe_type": "cmsisdap",
+            "state": "available",
+            "code": null,
+            "message": ""
+          },
+          {
+            "backend": "pyocd",
+            "probe_type": "jlink",
+            "state": "missing_dependency",
+            "code": "PROBE_DRIVER_UNAVAILABLE",
+            "message": "J-Link 软件库不可用（离线示例）"
+          }
+        ]
+      }
+    },
+    "jlink_busy": {
+      "description": "枚举时可见，但连接时驱动报告 J-Link 被占用",
+      "discovery": {
+        "probe_schema": 2,
+        "backend": "pyocd",
+        "probes": [
+          {
+            "id": "cmsisdap:DEMO-CMSIS-DAP-001",
+            "backend": "pyocd",
+            "probe_type": "cmsisdap",
+            "serial_number": "DEMO-CMSIS-DAP-001",
+            "description": "CMSIS-DAP 示例探针",
+            "vendor": "示例设备",
+            "connectable": true,
+            "unavailable_code": null,
+            "message": "",
+            "transport_capabilities": [
+              "swd"
+            ],
+            "simulated": true
+          },
+          {
+            "id": "jlink:123456789",
+            "backend": "pyocd",
+            "probe_type": "jlink",
+            "serial_number": "123456789",
+            "description": "J-Link 示例探针",
+            "vendor": "SEGGER",
+            "connectable": true,
+            "unavailable_code": null,
+            "message": "",
+            "transport_capabilities": [
+              "swd"
+            ],
+            "simulated": true
+          }
+        ],
+        "targets": [
+          "nrf54l",
+          "cortex_m"
+        ],
+        "drivers": [
+          {
+            "backend": "pyocd",
+            "probe_type": "cmsisdap",
+            "state": "available",
+            "code": null,
+            "message": ""
+          },
+          {
+            "backend": "pyocd",
+            "probe_type": "jlink",
+            "state": "available",
+            "code": null,
+            "message": ""
+          }
+        ]
+      },
+      "connect_errors": [
+        {
+          "backend": "pyocd",
+          "probe_type": "jlink",
+          "probe_id": "123456789",
+          "code": "PROBE_BUSY",
+          "message": "J-Link 被其它程序占用（离线示例）"
+        }
+      ]
+    },
+    "same_serial": {
+      "description": "不同驱动报告相同序列号，必须按类型区分",
+      "discovery": {
+        "probe_schema": 2,
+        "backend": "pyocd",
+        "probes": [
+          {
+            "id": "cmsisdap:123456789",
+            "backend": "pyocd",
+            "probe_type": "cmsisdap",
+            "serial_number": "123456789",
+            "description": "CMSIS-DAP 示例探针",
+            "vendor": "示例设备",
+            "connectable": true,
+            "unavailable_code": null,
+            "message": "",
+            "transport_capabilities": [
+              "swd"
+            ],
+            "simulated": true
+          },
+          {
+            "id": "jlink:123456789",
+            "backend": "pyocd",
+            "probe_type": "jlink",
+            "serial_number": "123456789",
+            "description": "J-Link 示例探针",
+            "vendor": "SEGGER",
+            "connectable": true,
+            "unavailable_code": null,
+            "message": "",
+            "transport_capabilities": [
+              "swd"
+            ],
+            "simulated": true
+          }
+        ],
+        "targets": [
+          "nrf54l",
+          "cortex_m"
+        ],
+        "drivers": [
+          {
+            "backend": "pyocd",
+            "probe_type": "cmsisdap",
+            "state": "available",
+            "code": null,
+            "message": ""
+          },
+          {
+            "backend": "pyocd",
+            "probe_type": "jlink",
+            "state": "available",
+            "code": null,
+            "message": ""
+          }
+        ]
+      }
+    },
+    "duplicate_serial": {
+      "description": "同一驱动序列号重复，拒绝连接",
+      "discovery": {
+        "probe_schema": 2,
+        "backend": "pyocd",
+        "probes": [
+          {
+            "id": "cmsisdap:DEMO-CMSIS-DAP-001",
+            "backend": "pyocd",
+            "probe_type": "cmsisdap",
+            "serial_number": "DEMO-CMSIS-DAP-001",
+            "description": "CMSIS-DAP 示例探针",
+            "vendor": "示例设备",
+            "connectable": false,
+            "unavailable_code": "PROBE_ID_AMBIGUOUS",
+            "message": "发现两台相同完整序列号的 CMSIS-DAP 示例设备",
+            "transport_capabilities": [
+              "swd"
+            ],
+            "simulated": true,
+            "instance_count": 2
+          }
+        ],
+        "targets": [
+          "nrf54l",
+          "cortex_m"
+        ],
+        "drivers": [
+          {
+            "backend": "pyocd",
+            "probe_type": "cmsisdap",
+            "state": "available",
+            "code": null,
+            "message": ""
+          },
+          {
+            "backend": "pyocd",
+            "probe_type": "jlink",
+            "state": "available",
+            "code": null,
+            "message": ""
+          }
+        ]
+      }
+    },
+    "not_found": {
+      "description": "驱动可用，但没有探针；原选择应保持缺失",
+      "discovery": {
+        "probe_schema": 2,
+        "backend": "pyocd",
+        "probes": [],
+        "targets": [
+          "nrf54l",
+          "cortex_m"
+        ],
+        "drivers": [
+          {
+            "backend": "pyocd",
+            "probe_type": "cmsisdap",
+            "state": "available",
+            "code": null,
+            "message": ""
+          },
+          {
+            "backend": "pyocd",
+            "probe_type": "jlink",
+            "state": "available",
+            "code": null,
+            "message": ""
+          }
+        ]
+      }
+    },
+    "legacy": {
+      "description": "旧发现格式，没有 probe_schema 或驱动字段",
+      "discovery": {
+        "probes": [
+          {
+            "id": "DEMO-CMSIS-DAP-001",
+            "description": "旧版 CMSIS-DAP 示例探针"
+          }
+        ],
+        "targets": [
+          "nrf54l",
+          "cortex_m"
+        ]
+      }
+    }
+  }
+}
