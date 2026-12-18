@@ -5,6 +5,14 @@ from daplink_tools.core.models import ConnectionConfig, OperationContext
 from daplink_tools.core.service import OperationService
 
 
+@pytest.fixture(autouse=True)
+def rtt_log_dir(tmp_path, monkeypatch):
+    """Keep automatic GUI recordings in tmp_path instead of the tool installation."""
+    folder = tmp_path / "rtt-logs"
+    monkeypatch.setattr("daplink_tools.ui.rtt_page.default_record_dir", lambda: str(folder))
+    return folder
+
+
 @pytest.fixture
 def context():
     return OperationContext()

@@ -3,6 +3,9 @@
 Every user action runs as a *flow*: it connects first when needed (finding the probe first if
 none is known), runs one or more worker commands, and ends with a result on the page that
 started it. Routine failures are shown inline; only destructive plans open a dialog.
+
+RTT capture lives in the worker and reports through events, so it never holds a flow. Bytes to
+send queue here and go out one ``rtt_send`` at a time while no flow needs the worker.
 """
 
 from __future__ import annotations
@@ -10,6 +13,7 @@ from __future__ import annotations
 import base64
 import html
 import os
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -65,10 +69,17 @@ from .pages import (
     state_label,
     when,
 )
-from .widgets import Console, Pill, button, human_size, native_path, range_text, vline
+from .rtt_page import ELF_SUFFIXES, RttPage, RttPlaceholder, RttWindow, locate_text
+from .widgets import Console, LinkPill, Pill, button, human_size, native_path, range_text, vline
 
-PAGES = ("program", "memory", "erase", "device")
-NAVIGATION = (("烧录", "download"), ("内存", "memory"), ("擦除", "erase"), ("设备", "device"))
+PAGES = ("program", "memory", "erase", "device", "rtt")
+NAVIGATION = (
+    ("烧录", "download"),
+    ("内存", "memory"),
+    ("擦除", "erase"),
+    ("设备", "device"),
+    ("RTT", "terminal"),
+)
 THEME_MODES = (("system", "跟随系统", "monitor"), ("light", "浅色", "sun"), ("dark", "深色", "moon"))
 MAX_RECENT = 8
 PHASES = {
@@ -80,6 +91,11 @@ PHASES = {
     "info": "读取状态…",
     "control": "控制目标…",
     "discard": "放弃预览…",
+    "rtt_start": "开始 RTT 采集…",
+    "rtt_stop": "停止 RTT 采集…",
+    "rtt_pause": "暂停 RTT 采集…",
+    "rtt_resume": "恢复 RTT 采集…",
+    "rtt_record": "更改日志保存…",
 }
 PREPARE_PHASES = {"program": "检查固件…", "write": "检查写入范围…"}
 EXECUTE_PHASES = {"program": "擦写…", "write": "写入…", "erase_range": "擦除…", "erase_all": "整片擦除…"}
@@ -99,6 +115,26 @@ FAILURES = {
     "info": "读取目标状态失败",
     "control": "目标控制失败",
     "discard": "操作失败",
+    "rtt_start": "无法开始 RTT 采集",
+    "rtt_stop": "停止采集失败",
+    "rtt_pause": "暂停采集失败",
+    "rtt_resume": "恢复采集失败",
+    "rtt_send": "RTT 发送失败",
+    "rtt_record": "无法更改日志保存",
+}
+RTT_PILLS = {
+    "searching": ("RTT 查找中", "accent"),
+    "running": ("RTT 接收中", "success"),
+    "paused": ("RTT 已暂停", "warning"),
+    "disconnected": ("RTT 等待重连", "warning"),
+    "error": ("RTT 出错", "danger"),
+}
+RTT_DONE = {
+    "rtt_start": "已开始采集",
+    "rtt_stop": "采集已停止",
+    "rtt_pause": "采集已暂停",
+    "rtt_resume": "已恢复采集",
+    "rtt_record": "已更改日志保存",
 }
 # Programming reports erase/write and then read-back; one bar covers both.
 PROGRAM_WEIGHTS = {"擦写": (0, 85), "读回校验": (85, 15)}
@@ -118,10 +154,22 @@ class Flow:
     origin: str
     then: Callable[[], None] | None = None
     cancelled: bool = False
+    attach: bool = False  # Connect without reset or halt, whatever the connection bar says.
     timer: QElapsedTimer = field(default_factory=QElapsedTimer)
 
     def seconds(self) -> float:
         return self.timer.elapsed() / 1000
+
+
+@dataclass
+class PendingSend:
+    """Bytes for one RTT down channel; ``data`` shrinks as the target takes them."""
+
+    channel: int
+    data: bytes
+    stream: str
+    generation: int
+    started: bool = False
 
 
 class MainWindow(QMainWindow):
@@ -149,7 +197,14 @@ class MainWindow(QMainWindow):
         self._unseen_errors = 0
         self._probe_count = -1
         self._console_height = 220
+        self._rtt_geometry = QByteArray()  # Where the terminal's own window was last.
         self._applying_theme = False
+        # RTT sends run between flows, one ``rtt_send`` at a time, without blocking the window.
+        self._sends: deque[PendingSend] = deque()
+        self._lane = False  # An rtt_send is in flight.
+        self._lane_item: PendingSend | None = None
+        self._deferred: tuple[str, dict] | None = None  # A flow's command waiting for that send.
+        self._closing = False
         self._settings_path = settings_path or default_settings_path()
         settings, problem = self._read_settings()
         ui = settings.get("ui") if isinstance(settings.get("ui"), dict) else {}
@@ -163,6 +218,7 @@ class MainWindow(QMainWindow):
         self._inspect_timer = self._timer(300, self._inspect)
         self._change_timer = self._timer(400, self._check_file)
         self._done_timer = self._timer(8000, self._clear_done)
+        self._send_timer = self._timer(40, self._rtt_pump)
         self._tick = QTimer(self)
         self._tick.setInterval(100)
         self._tick.timeout.connect(self._tick_elapsed)
@@ -214,7 +270,14 @@ class MainWindow(QMainWindow):
         self.memory = MemoryPage()
         self.erase = ErasePage()
         self.device = DevicePage()
-        for page in (self.program, self.memory, self.erase, self.device):
+        self.rtt = RttPage()
+        # The RTT entry holds the page, or a placeholder while the page has a window of its own.
+        self.rtt_slot = QStackedWidget()
+        self.rtt_placeholder = RttPlaceholder()
+        self.rtt_slot.addWidget(self.rtt)
+        self.rtt_slot.addWidget(self.rtt_placeholder)
+        self.rtt_window: RttWindow | None = None
+        for page in (self.program, self.memory, self.erase, self.device, self.rtt_slot):
             self.pages.addWidget(page)
         self.console_panel = self._build_console()
         self.splitter = QSplitter(Qt.Orientation.Vertical)
@@ -344,6 +407,11 @@ class MainWindow(QMainWindow):
         layout.addWidget(vline())
         self.backend_label = QLabel()
         layout.addWidget(self.backend_label)
+        self.rtt_pill = LinkPill()
+        self.rtt_pill.setToolTip("RTT 采集在后台进行，点击打开 RTT 终端")
+        self.rtt_pill.clicked.connect(self._show_rtt)
+        self.rtt_pill.hide()
+        layout.addWidget(self.rtt_pill)
         layout.addStretch(1)
         self.task_label = QLabel()
         self.task_label.setObjectName("statusTask")
@@ -403,9 +471,24 @@ class MainWindow(QMainWindow):
         self.device.connect_requested.connect(self._connect_clicked)
         self.device.refresh_requested.connect(self._refresh_info)
         self.device.control_requested.connect(self._control)
+        rtt = self.rtt
+        rtt.start_requested.connect(self._rtt_start)
+        rtt.stop_requested.connect(lambda: self._rtt_command("rtt_stop"))
+        rtt.pause_requested.connect(lambda: self._rtt_command("rtt_pause"))
+        rtt.resume_requested.connect(lambda: self._rtt_command("rtt_resume"))
+        rtt.send_requested.connect(self._rtt_send)
+        rtt.cancel_send_requested.connect(self._rtt_cancel_sends)
+        rtt.resume_target_requested.connect(lambda: self._control("resume", "rtt"))
+        rtt.keep_requested.connect(self._rtt_keep)
+        rtt.detach_requested.connect(
+            lambda detached: self._detach_rtt() if detached else self._dock_rtt(True)
+        )
+        self.rtt_placeholder.show_requested.connect(self._raise_rtt_window)
+        self.rtt_placeholder.dock_requested.connect(lambda: self._dock_rtt(True))
         client = self.client
+        client.rtt_event.connect(self._rtt_event)
         client.ready_changed.connect(self._ready_changed)
-        client.busy_changed.connect(lambda _: self._update_enabled())
+        client.busy_changed.connect(self._busy_changed)
         client.connection_changed.connect(self._connection_changed)
         client.result.connect(self._result)
         client.failed.connect(self._failed)
@@ -479,10 +562,82 @@ class MainWindow(QMainWindow):
     def _current_page(self) -> str:
         return PAGES[self.pages.currentIndex()]
 
+    # --- the terminal's own window --------------------------------------------------------------
+
+    @property
+    def rtt_detached(self) -> bool:
+        return self.rtt_window is not None and self.rtt_window.page is self.rtt
+
+    def _show_rtt(self) -> None:
+        if self.rtt_detached:
+            self._raise_rtt_window()
+        else:
+            self._navigate(PAGES.index("rtt"))
+
+    def _detach_rtt(self, activate: bool = True) -> None:
+        """Move the RTT page to a window of its own; capture and the view carry on unchanged."""
+        if self.rtt_detached:
+            self._raise_rtt_window()
+            return
+        if self.rtt_window is None:
+            self.rtt_window = RttWindow(f"RTT 终端 · {self.windowTitle()}")
+            self.rtt_window.closed.connect(lambda: self._dock_rtt(False))
+            self.rtt_window.flash_requested.connect(self._flash_from_rtt_window)
+            if not self._rtt_geometry.isEmpty():
+                self.rtt_window.restoreGeometry(self._rtt_geometry)
+        self.rtt_slot.removeWidget(self.rtt)
+        self.rtt_window.put(self.rtt)
+        self.rtt_slot.setCurrentWidget(self.rtt_placeholder)
+        self.rtt.set_detached(True)
+        if activate:
+            self._raise_rtt_window()
+        else:
+            self.rtt_window.show()
+
+    def _dock_rtt(self, show: bool) -> None:
+        """Put the page back in the main window; ``show`` also brings it into view there."""
+        if not self.rtt_detached:
+            return
+        window = self.rtt_window
+        self._rtt_geometry = window.saveGeometry()
+        window.take()
+        self.rtt_slot.insertWidget(0, self.rtt)
+        self.rtt_slot.setCurrentWidget(self.rtt)
+        self.rtt.set_detached(False)
+        window.hide()
+        if show:
+            self._navigate(PAGES.index("rtt"))
+            self.raise_()
+            self.activateWindow()
+
+    def _raise_rtt_window(self) -> None:
+        window = self.rtt_window
+        if window is None:
+            return
+        if window.isMinimized():
+            window.showNormal()
+        else:
+            window.show()
+        window.raise_()
+        window.activateWindow()
+
+    def _flash_from_rtt_window(self) -> None:
+        """F5 in the terminal's window: flash and keep watching; a problem shows where flashing is set up."""
+        if self.program.program_button.isEnabled():
+            self._flash()
+        if self._flow is None:
+            self._navigate(0)
+            self.raise_()
+            self.activateWindow()
+
     def _page(self, origin: str):
-        return {"program": self.program, "memory": self.memory, "erase": self.erase, "device": self.device}[
-            origin
-        ]
+        return {
+            "program": self.program,
+            "memory": self.memory,
+            "erase": self.erase,
+            "device": self.device,
+            "rtt": self.rtt,
+        }[origin]
 
     def _toggle_console(self) -> None:
         self._set_console(self.console_panel.isHidden())
@@ -531,9 +686,13 @@ class MainWindow(QMainWindow):
 
     # --- state shown everywhere ---------------------------------------------------------------
 
+    def _worker_free(self) -> bool:
+        """Ready for a flow. An RTT send in flight does not count: a flow's command waits for it."""
+        return self.client.ready and (not self.client.busy or self._lane)
+
     def _update_enabled(self) -> None:
         free = self._flow is None and not self._confirming
-        idle = free and self.client.ready and not self.client.busy
+        idle = free and self._worker_free()
         connected = self.connected
         capabilities = set(self._device.get("capabilities", [])) if connected else None
 
@@ -558,6 +717,15 @@ class MainWindow(QMainWindow):
             control.setEnabled(controls)
         self.device.refresh_button.setEnabled(idle and connected)
         self.device.connect_button.setEnabled(idle)
+        capturing = bool(self.rtt.snapshot.get("enabled"))
+        self.rtt.set_actions(
+            start=allowed("rtt") and not capturing,
+            stop=idle and capturing,
+            pause=idle and capturing,
+            resume=idle and capturing,
+        )
+        self.rtt.set_keep_allowed(idle)
+        self.rtt.target_button.setEnabled(controls)
         self.load_action.setEnabled(free and not connected)
         self._refresh_status()
         self._update_task_area()
@@ -573,6 +741,14 @@ class MainWindow(QMainWindow):
             state, level = state_label(self._device.get("state", ""))
             text = f"{self._device.get('target', '目标')} · {state}"
             tip = f"探针 {self._device.get('probe_id', '')}\n{self._device.get('backend', '')}"
+        elif self.rtt.snapshot.get("state") == "disconnected":
+            auto = (self.rtt.snapshot.get("config") or {}).get("auto_reconnect")
+            level, text = "warning", "连接中断 · RTT 等待重连" if auto else "连接中断"
+            tip = "RTT 采集发现探针连接中断。" + (
+                "正在每秒尝试重连同一探针；也可以在 RTT 页停止采集。"
+                if auto
+                else "可以在 RTT 页停止采集后重新连接。"
+            )
         elif missing := self.connection.missing_probe_id():
             level, text = "warning", "指定探针未找到"
             tip = f"未找到 {missing}。请重新连接它并刷新，或在探针列表中手动选择其它设备。"
@@ -610,7 +786,7 @@ class MainWindow(QMainWindow):
         self.program.set_hint(text)
 
     def _update_task_area(self) -> None:
-        active = self._flow is not None or self.client.busy
+        active = self._flow is not None or (self.client.busy and not self._lane)
         # A flash shows its own progress above the button; repeat it here only on other pages.
         inline = self._flow is not None and self._flow.origin == "program" and self.pages.currentIndex() == 0
         for widget in (self.task_progress, self.task_time, self.task_cancel):
@@ -636,7 +812,7 @@ class MainWindow(QMainWindow):
         self._update_task_area()
 
     def _clear_done(self) -> None:
-        if self._flow is None and not self.client.busy:
+        if self._flow is None and (not self.client.busy or self._lane):
             self.task_label.setText("")
             self._update_task_area()
 
@@ -651,7 +827,7 @@ class MainWindow(QMainWindow):
     # --- flows --------------------------------------------------------------------------------
 
     def _start_flow(self, kind: str, origin: str) -> Flow | None:
-        if self._flow is not None or self._confirming or not self.client.ready or self.client.busy:
+        if self._flow is not None or self._confirming or not self._worker_free():
             return None
         self._flow = Flow(kind, origin)
         self._flow.timer.start()
@@ -674,6 +850,7 @@ class MainWindow(QMainWindow):
             self._page(flow.origin).show_banner(level, title, body)
         self._show_done(f"{done or title or '完成'} · {flow.seconds():.1f} s")
         self._update_enabled()
+        self._rtt_pump()  # RTT sends waited for this flow.
 
     def _with_connection(self, then: Callable[[], None]) -> None:
         """Run ``then`` once connected, finding the probe and connecting first if needed."""
@@ -692,10 +869,20 @@ class MainWindow(QMainWindow):
         except ToolError as exc:
             self._finish("error", "无法连接", str(exc))
             return
-        self._submit("connect", config.to_dict())
+        params = config.to_dict()
+        if self._flow is not None and self._flow.attach and params["connect_mode"] != "attach":
+            params["connect_mode"] = "attach"
+            self._append_log("INFO", "RTT 采集以附加方式连接：不复位、不暂停目标（连接设置不变）")
+        self._submit("connect", params)
 
     def _submit(self, command: str, params: dict | None = None) -> bool:
         self._command = command
+        if self._lane and self._flow is not None:
+            # An RTT send is in flight; it takes milliseconds. Run this command right after it.
+            self._deferred = (command, params or {})
+            self._set_phase(PHASES.get(command, "执行中…"), None)
+            self._update_enabled()
+            return True
         if not self.client.submit(command, params or {}):
             if self._flow is not None:
                 self._finish("error", "后端未就绪", "后端正忙或已经停止，请稍后重试。")
@@ -713,11 +900,11 @@ class MainWindow(QMainWindow):
         return True
 
     def _cancel(self) -> None:
-        if self._flow is None and not self.client.busy:
+        if self._flow is None and (not self.client.busy or self._lane):
             return
         if self._flow is not None:
             self._flow.cancelled = True
-        if self.client.busy:
+        if self.client.busy and not self._lane:  # A waiting command is dropped when the send returns.
             self.client.cancel()
         self._set_phase("正在取消…", None)
         self.program.cancel_button.setEnabled(False)
@@ -735,6 +922,9 @@ class MainWindow(QMainWindow):
             self._with_connection(lambda: self._submit("prepare", params))
 
     def _flash_shortcut(self) -> None:
+        if self._current_page() == "rtt" and self.program.program_button.isEnabled():
+            self._flash()  # Stay on the terminal to watch the new firmware start.
+            return
         self._navigate(0)
         self._flash()
 
@@ -799,8 +989,8 @@ class MainWindow(QMainWindow):
         if self._start_flow("info", "device"):
             self._submit("info")
 
-    def _control(self, action: str) -> None:
-        if self._start_flow("control", "device"):
+    def _control(self, action: str, origin: str = "device") -> None:
+        if self._start_flow("control", origin):
             self._submit("control", {"action": action})
 
     def _restart_backend(self) -> None:
@@ -816,7 +1006,20 @@ class MainWindow(QMainWindow):
             self._submit("discover")
         else:
             self._append_log("WARNING", "后端已停止。可以在状态栏点击「重启后端」。")
+            # Capture ended with the process; its stream and unsent bytes are stale now.
+            self._lane, self._lane_item = False, None
+            self._drop_sends("后端已停止")
+            self.rtt.worker_stopped()
+            self._update_rtt_pill()
+            if self._deferred is not None:
+                self._deferred = None
+                self._finish("error", "后端已停止", "命令没有执行。可以在状态栏重启后端后重试。")
         self._update_enabled()
+
+    def _busy_changed(self, busy: bool) -> None:
+        self._update_enabled()
+        if not busy and self._sends and not self._send_timer.isActive():
+            self._send_timer.start(0)  # After the result is handled; a send result sets its own delay.
 
     def _connection_changed(self, connected: bool) -> None:
         if connected == self.connected:
@@ -826,6 +1029,7 @@ class MainWindow(QMainWindow):
             self._device = {}
             self.device.show_disconnected()
             self._apply_known_regions()
+            self.rtt.set_target(False, "")
         self._update_enabled()
 
     def _progress(self, phase: str, value: int) -> None:
@@ -847,10 +1051,13 @@ class MainWindow(QMainWindow):
             "verify": self._on_verify,
             "read": self._on_read,
             "control": self._on_control,
+            "rtt_send": self._on_rtt_send,
         }
         handler = handlers.get(command)
         if handler:
             handler(data)
+        elif command in RTT_DONE:
+            self._on_rtt_command(command, data)
         self._update_enabled()
 
     def _on_discover(self, data: dict) -> None:
@@ -1015,7 +1222,12 @@ class MainWindow(QMainWindow):
     def _failed(self, command: str, message: str, cancelled: bool) -> None:
         if command in {"execute", "control"}:
             self._set_state("状态待确认")
+        if command == "rtt_record":
+            self.rtt.keep_done()  # The switch goes back to what the files are.
         self._append_log("WARNING" if cancelled else "ERROR", message)
+        if command == "rtt_send":
+            self._rtt_send_failed(message)
+            return
         if self._flow is None:
             if command == "discover":
                 self._page(self._current_page()).show_banner("error", FAILURES[command], message)
@@ -1023,13 +1235,202 @@ class MainWindow(QMainWindow):
             self._update_enabled()
             return
         if cancelled:
-            self._finish("warning", "已取消", message)
+            title = "已取消"
         elif command == "execute":
-            self._finish(
-                "error", EXECUTE_FAILURES.get((self._plan or {}).get("kind", ""), "执行失败"), message
-            )
+            title = EXECUTE_FAILURES.get((self._plan or {}).get("kind", ""), "执行失败")
         else:
-            self._finish("error", FAILURES.get(command, "操作失败"), message)
+            title = FAILURES.get(command, "操作失败")
+        if self._flow.origin != "rtt" and self.rtt.snapshot.get("reason") == "operation_failed":
+            # Capture stays paused because of this; the reason belongs next to the log it interrupted.
+            self.rtt.note(f"{title}：{message}", "warning" if cancelled else "error")
+        self._finish("warning" if cancelled else "error", title, message)
+
+    # --- RTT ----------------------------------------------------------------------------------
+
+    def _rtt_start(self) -> None:
+        if not self.rtt.start_button.isEnabled():
+            return
+        try:
+            params = self.rtt.start_params()
+        except ToolError as exc:
+            self.rtt.show_banner("error", "无法开始采集", str(exc))
+            return
+        flow = self._start_flow("rtt_start", "rtt")
+        if flow:
+            flow.attach = True  # Capturing must not reset or halt firmware that is already running.
+            self._with_connection(lambda: self._submit("rtt_start", params))
+
+    def _rtt_command(self, command: str) -> None:
+        if self._start_flow(command, "rtt"):
+            self._submit(command)
+
+    def _rtt_keep(self, keep: bool) -> None:
+        """Keep or drop the log files of the capture in view; the worker renames them."""
+        if self._start_flow("rtt_record", "rtt"):
+            self._submit("rtt_record", {"keep": keep})
+        else:
+            self.rtt.keep_done()
+
+    def _on_rtt_command(self, command: str, data: dict) -> None:
+        if command == "rtt_record":
+            self.rtt.keep_done()  # Before the snapshot, so the switch shows the worker's answer.
+        self._apply_rtt_snapshot(data)
+        done = RTT_DONE[command]
+        folder = native_path(str(data.get("record_path") or ""))
+        if command == "rtt_start":
+            where = f"；日志写入 {folder}" if folder else "；不写日志文件"
+            self._append_log("INFO", f"开始 RTT 采集：{locate_text(data.get('config'))}{where}")
+        elif command == "rtt_stop":
+            kept = "已保存" if data.get("record_keep", True) else "未保存，下次开始采集或退出时删除"
+            where = f"；日志在 {folder}（{kept}）" if data.get("record_files") else ""
+            self._append_log("INFO", f"RTT 采集已停止{where}")
+        elif command == "rtt_record":
+            if data.get("record_keep"):
+                done = "日志将保存"
+                self._append_log("INFO", f"RTT 日志将保存在 {folder}")
+            else:
+                done = "日志不保存"
+                self._append_log("INFO", "RTT 日志改为不保存：下次开始采集或退出程序时删除")
+        self._finish(done=done)
+
+    def _rtt_event(self, event: dict) -> None:
+        kind = event.get("event")
+        stream = event.get("stream_id")
+        if kind in ("rtt_state", "rtt_channels"):
+            self._apply_rtt_snapshot(event)
+        elif stream and stream != self.rtt.snapshot.get("stream_id"):
+            return  # Left over from a capture that has ended.
+        elif kind == "rtt_connection":
+            self._rtt_connection(event)
+        elif kind == "rtt_record":  # Log files created, renamed, grown, closed or removed.
+            self._apply_rtt_snapshot(event)
+        else:
+            self.rtt.handle_event(event)
+
+    def _apply_rtt_snapshot(self, snapshot: dict) -> None:
+        self.rtt.set_snapshot(snapshot)
+        if self._sends and (
+            not snapshot.get("enabled") or self._sends[0].stream != snapshot.get("stream_id")
+        ):
+            self._drop_sends("采集已结束")
+        self._update_rtt_pill()
+        if snapshot.get("state") == "running":
+            self._rtt_pump()
+        self._update_enabled()
+
+    def _rtt_connection(self, event: dict) -> None:
+        """Capture lost or regained the probe on its own; keep the connection bar truthful."""
+        if event.get("connected"):
+            device = event.get("device") or {}
+            if device:
+                self._set_device(device)
+            self._connection_changed(True)
+            self._append_log("INFO", f"RTT 已重新连接同一探针 {device.get('probe_id', '')}".rstrip())
+        else:
+            self._connection_changed(False)
+            self._append_log("WARNING", "RTT 采集发现探针连接中断")
+        self._refresh_status()
+
+    def _update_rtt_pill(self) -> None:
+        snapshot = self.rtt.snapshot
+        text, level = RTT_PILLS.get(snapshot.get("state", ""), ("", "neutral"))
+        if snapshot.get("enabled") and text:
+            self.rtt_pill.set_state(text, level)
+            self.rtt_pill.show()
+        else:
+            self.rtt_pill.hide()
+
+    def _rtt_send(self, channel: int, data: bytes) -> None:
+        snapshot = self.rtt.snapshot
+        stream, generation = snapshot.get("stream_id") or "", snapshot.get("generation", 0)
+        self._sends.append(PendingSend(channel, bytes(data), stream, generation))
+        self._sync_pending()
+        self._rtt_pump()
+
+    def _sync_pending(self) -> None:
+        self.rtt.set_pending(sum(len(item.data) for item in self._sends))
+
+    def _rtt_pump(self) -> None:
+        """Write the next queued bytes when no flow needs the worker."""
+        if self._closing or self._lane or not self._sends:
+            return
+        if self._flow is not None or self._confirming or not self.client.ready or self.client.busy:
+            return  # Flows go first; _finish comes back here.
+        snapshot = self.rtt.snapshot
+        if snapshot.get("state") != "running":
+            return  # Continues when the control block is found again.
+        item = self._sends[0]
+        if item.started and item.generation != snapshot.get("generation"):
+            # The rest of a half-written command would reach restarted firmware as garbage.
+            self._sends.popleft()
+            self.rtt.note(
+                f"目标重新初始化了 RTT，放弃这次发送尚未写入的 {human_size(len(item.data))}", "warning"
+            )
+            self._sync_pending()
+            self._send_timer.start(0)
+            return
+        item.generation = snapshot.get("generation", 0)
+        self._lane, self._lane_item = True, item
+        params = {"channel": item.channel, "data_b64": base64.b64encode(item.data).decode("ascii")}
+        if not self.client.submit("rtt_send", params):
+            self._lane, self._lane_item = False, None
+
+    def _on_rtt_send(self, data: dict) -> None:
+        item, self._lane, self._lane_item = self._lane_item, False, None
+        written = int(data.get("written") or 0)
+        self.rtt.add_tx(written)
+        delay = 0
+        if item is not None and self._sends and self._sends[0] is item:
+            # A short write: the down buffer is full. Send exactly the rest, never the whole again.
+            try:
+                item.data = base64.b64decode(data.get("remaining_b64") or "", validate=True)
+            except ValueError:
+                item.data = item.data[written:]
+            item.started = item.started or written > 0
+            if data.get("complete") or not item.data:
+                self._sends.popleft()
+            else:
+                delay = 40 if written else 150  # The firmware empties its buffer at its own pace.
+        self._sync_pending()
+        if not self._flush_deferred() and self._sends:
+            self._send_timer.start(delay)
+
+    def _rtt_send_failed(self, message: str) -> None:
+        item, self._lane, self._lane_item = self._lane_item, False, None
+        running = self.rtt.snapshot.get("state") == "running"
+        if item is not None and self._sends and self._sends[0] is item and running:
+            # Refused while capture runs: trying the same bytes again would fail the same way.
+            self._sends.popleft()
+            self.rtt.note(f"发送失败，放弃 {human_size(len(item.data))}：{message}", "error")
+            self.rtt.show_banner("error", "RTT 发送失败", message)
+        # Otherwise capture paused or lost the target meanwhile; the bytes wait for it to run again.
+        self._sync_pending()
+        if not self._flush_deferred() and self._sends:
+            self._send_timer.start(150)
+
+    def _flush_deferred(self) -> bool:
+        """Run the flow command that waited for an RTT send; True when there was one."""
+        if self._deferred is None:
+            return False
+        (command, params), self._deferred = self._deferred, None
+        if self._flow is None:
+            return False
+        if self._flow.cancelled:
+            self._finish("warning", "已取消", "没有执行任何操作。")
+        else:
+            self._submit(command, params)
+        return True
+
+    def _drop_sends(self, reason: str) -> None:
+        dropped = sum(len(item.data) for item in self._sends)
+        self._sends.clear()
+        self._send_timer.stop()
+        self._sync_pending()
+        if dropped:
+            self.rtt.note(f"{reason}，放弃 {human_size(dropped)} 尚未写入的数据", "warning")
+
+    def _rtt_cancel_sends(self) -> None:
+        self._drop_sends("已取消发送")
 
     # --- device data --------------------------------------------------------------------------
 
@@ -1041,11 +1442,13 @@ class MainWindow(QMainWindow):
             self._known_regions[target] = regions
         self._apply_regions(regions)
         self.device.show_info(info)
+        self.rtt.set_target(True, info.get("state", ""))
 
     def _set_state(self, state: str) -> None:
         if self.connected and self._device:
             self._device["state"] = state
             self.device.set_state(state)
+            self.rtt.set_target(True, state)
             self._refresh_status()
 
     def _apply_regions(self, regions: list) -> None:
@@ -1073,6 +1476,7 @@ class MainWindow(QMainWindow):
     def _set_firmware(self, path: str) -> None:
         self._inspect_timer.stop()
         self.program.set_path(path)
+        self.rtt.set_program_file(path)
         self._image = None
         self._inspect_token = -1
         self._file_signature = None
@@ -1216,6 +1620,7 @@ class MainWindow(QMainWindow):
                 "write_address": self.memory.write_address.text(),
             },
             "erase": {"address": self.erase.address.text(), "length": self.erase.length.text()},
+            "rtt": self.rtt.config_data(),
         }
 
     def _apply_profile(self, data: dict) -> None:
@@ -1224,6 +1629,7 @@ class MainWindow(QMainWindow):
         memory = data.get("memory") or {}
         erase = data.get("erase") or {}
         self.connection.apply_config(connection)
+        self.rtt.apply_config(data.get("rtt"))  # Absent in profiles saved before the RTT page.
         self.program.base.setText(str(program.get("base_address", "0x00000000")))
         self.program.preserve.setChecked(bool(program.get("preserve", True)))
         self.program.run_after.setChecked(bool(program.get("run_after", True)))
@@ -1274,6 +1680,13 @@ class MainWindow(QMainWindow):
         self._navigate(page if isinstance(page, int) and 0 <= page < len(PAGES) else 0)
         if ui.get("memory_mode") in (0, 1):
             self.memory.mode.setCurrentIndex(ui["memory_mode"])
+        self.rtt.apply_view(ui.get("rtt"))
+        window = ui.get("rtt_window")
+        if isinstance(window, dict):
+            if isinstance(window.get("geometry"), str):
+                self._rtt_geometry = QByteArray.fromBase64(window["geometry"].encode("ascii"))
+            if window.get("detached") is True:  # After this window shows, so the terminal opens on top.
+                QTimer.singleShot(0, lambda: self._closing or self._detach_rtt(activate=False))
 
     def _settings_data(self) -> dict:
         if not self.console_panel.isHidden():
@@ -1289,7 +1702,16 @@ class MainWindow(QMainWindow):
             "geometry": self.saveGeometry().toBase64().data().decode("ascii"),
             "last_flash": self._last_flash,
             "regions": self._known_regions,
+            "rtt": self.rtt.view_data(),
+            "rtt_window": self._rtt_window_data(),
         }
+        return data
+
+    def _rtt_window_data(self) -> dict:
+        geometry = self.rtt_window.saveGeometry() if self.rtt_detached else self._rtt_geometry
+        data: dict = {"detached": self.rtt_detached}
+        if not geometry.isEmpty():
+            data["geometry"] = geometry.toBase64().data().decode("ascii")
         return data
 
     def _save_settings(self) -> None:
@@ -1351,11 +1773,19 @@ class MainWindow(QMainWindow):
             and path.lower().endswith(".bin")
         )
 
+    def _drops_on_rtt(self, path: str) -> bool:
+        """An ELF dropped on the RTT page gives the control block symbol, unless capture is running."""
+        return (
+            self._current_page() == "rtt"
+            and path.lower().endswith(ELF_SUFFIXES)
+            and not self.rtt.snapshot.get("enabled")
+        )
+
     def dragEnterEvent(self, event) -> None:  # noqa: N802
         path = self._dropped_path(event)
         if path:
             event.acceptProposedAction()
-            if not self._drops_on_memory(path):
+            if not self._drops_on_memory(path) and not self._drops_on_rtt(path):
                 self.program.set_drag_active(True)
 
     def dragLeaveEvent(self, event) -> None:  # noqa: N802
@@ -1368,22 +1798,41 @@ class MainWindow(QMainWindow):
             return
         if self._drops_on_memory(path):
             self.memory.set_write_file(path)
+        elif self._drops_on_rtt(path):
+            self.rtt.set_elf(path)
+            if self.rtt_detached:  # Dropped on the placeholder: show where it went.
+                self._raise_rtt_window()
         else:
             self._navigate(0)
             self._choose_firmware(path)
         event.acceptProposedAction()
 
     def closeEvent(self, event) -> None:  # noqa: N802
-        if self.client.busy or self._flow is not None or self._confirming:
+        if (self.client.busy and not self._lane) or self._flow is not None or self._confirming:
             QMessageBox.information(
                 self, "任务进行中", "任务还在执行。请等它完成，或先取消并等它安全停止，再关闭窗口。"
             )
             event.ignore()
             return
+        # Unsent RTT bytes are dropped; a write already in flight finishes first (milliseconds).
+        self._closing = True
+        self._sends.clear()
+        self._send_timer.stop()
+        deadline = QElapsedTimer()
+        deadline.start()
+        while self._lane and self.client.busy and deadline.elapsed() < 2000:
+            self.client.process.waitForReadyRead(100)
         self._save_settings()
         if not self.client.shutdown():
+            self._closing = False
+            self._sync_pending()
             QMessageBox.information(self, "正在释放探针", "后端仍在释放探针，请稍后再关闭。")
             event.ignore()
             return
         self.inspector.wait(2000)
+        if self.rtt_window is not None:  # The terminal's window closes with the application.
+            self._dock_rtt(False)
+            self.rtt_window.close()
+            self.rtt_window.deleteLater()
+            self.rtt_window = None
         event.accept()

@@ -140,6 +140,39 @@ CONSOLE = {
     "SUCCESS": "#56d38a",
 }
 
+# The RTT terminal shares the console's dark surface. ANSI colours are tuned for it, so firmware
+# that prints coloured logs (Zephyr, nRF Connect SDK) stays readable in both modes.
+TERMINAL = {
+    "background": CONSOLE["background"],
+    "text": "#d4dae5",
+    "muted": "#6f7a8c",
+    "time": "#5d687a",
+    "tx": "#8ab4ff",
+    "highlight": "#5b4a12",
+    "info": "#8ab4ff",
+    "success": "#56d38a",
+    "warning": "#f0b452",
+    "error": "#ff7b72",
+    "debug": "#7d889a",
+    "channels": ["#8ab4ff", "#c4a7ff", "#5fd3c8", "#f3a86b", "#f78fb3", "#a8d8a0", "#ffd866", "#9fc5ff"],
+    "black": "#6b7383",
+    "red": "#ff7b72",
+    "green": "#56d38a",
+    "yellow": "#f0c674",
+    "blue": "#79b8ff",
+    "magenta": "#d2a8ff",
+    "cyan": "#56d4dd",
+    "white": "#d4dae5",
+    "bright_black": "#8b93a3",
+    "bright_red": "#ffa198",
+    "bright_green": "#7ee2a8",
+    "bright_yellow": "#ffdf8a",
+    "bright_blue": "#a5d0ff",
+    "bright_magenta": "#e2c5ff",
+    "bright_cyan": "#8ee8ef",
+    "bright_white": "#ffffff",
+}
+
 _current = LIGHT
 
 
@@ -170,7 +203,9 @@ _TEMPLATE = Template(
     """
 * { outline: none; }
 QWidget { font-family: $ui_font; font-size: 13px; color: $text; }
-QMainWindow, QDialog, QWidget#central, QWidget#content, QStackedWidget#pages { background: $window; }
+QMainWindow, QDialog, QWidget#central, QWidget#content, QStackedWidget#pages, QWidget#rttWindow {
+    background: $window;
+}
 QLabel { background: transparent; }
 QToolTip { color: $text; background: $surface; border: 1px solid $border_strong; padding: 5px 8px; }
 
@@ -350,6 +385,36 @@ QPushButton[variant="console"] {
 }
 QPushButton[variant="console"]:hover { background: $console_hover; color: $console_text; }
 
+/* RTT terminal */
+QLabel#sessionState { font-size: 14px; font-weight: 600; color: $text; }
+QFrame#rttBar { background: transparent; border: none; border-bottom: 1px solid $border; }
+QFrame#rttSend { background: transparent; border: none; border-top: 1px solid $border; }
+QFrame#rttBar QFrame#segmented, QFrame#rttSend QFrame#segmented { border-radius: 8px; }
+QFrame#rttBar QPushButton#segment, QFrame#rttSend QPushButton#segment { padding: 2px 12px; border-radius: 6px; }
+QFrame#rttSend QPushButton { padding-top: 5px; padding-bottom: 5px; }
+QPlainTextEdit#rttTerminal {
+    background: $console_bg; color: $terminal_text; border: none; font-family: $mono_font; font-size: 13px;
+    selection-background-color: $console_selection; selection-color: #ffffff; padding: 6px 4px 6px 10px;
+}
+QPlainTextEdit#rttTerminal QScrollBar::handle:vertical { background: #2a3140; }
+QPlainTextEdit#rttTerminal QScrollBar::handle:vertical:hover { background: #3a4356; }
+QPushButton#jumpLatest {
+    background: $accent; color: $accent_text; border: none; border-radius: 13px; padding: 4px 12px;
+    font-size: 12px; font-weight: 600; min-height: 18px;
+}
+QPushButton#jumpLatest:hover { background: $accent_hover; }
+QPushButton[variant="toggle"] {
+    background: transparent; border: 1px solid transparent; color: $text_secondary; padding: 5px 9px;
+}
+QPushButton[variant="toggle"]:hover { background: $surface_hover; color: $text; }
+QPushButton[variant="toggle"]:checked { background: $accent_soft; color: $accent; border-color: transparent; }
+QPushButton[variant="toggle"]:disabled { background: transparent; color: $text_muted; }
+QPushButton[variant="toggle"]:checked:disabled { background: $surface_alt; color: $text_muted; }
+QPushButton[variant="toggle"][iconOnly="true"] { padding: 6px; }
+QLineEdit#rttInput { font-family: $mono_font; }
+QWidget#rttSettingsBody { background: transparent; }
+QLabel[role="section"] { font-size: 12px; font-weight: 600; color: $text; }
+
 /* Menus and popovers */
 QMenu { background: $surface; color: $text; border: 1px solid $border_strong; padding: 4px; }
 QMenu::item { padding: 6px 26px 6px 12px; border-radius: 6px; background: transparent; }
@@ -393,6 +458,7 @@ def stylesheet(theme: Theme) -> str:
         console_muted=CONSOLE["muted"],
         console_hover=CONSOLE["hover"],
         console_selection=CONSOLE["selection"],
+        terminal_text=TERMINAL["text"],
     )
 
 

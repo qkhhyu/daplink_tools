@@ -7,20 +7,29 @@
 | 路径 | 职责 |
 | --- | --- |
 | `app.py` | 唯一入口：默认启动窗口；`--worker` 启动硬件工作进程，该路径不导入 Qt |
-| `ui/main_window.py` | 窗口、操作流程编排（自动查找 / 连接 → 操作）、确认、状态、设置与项目配置 |
+| `ui/main_window.py` | 窗口、操作流程编排（自动查找 / 连接 → 操作）、确认、状态、设置与项目配置；RTT 命令、事件分发和发送队列 |
 | `ui/pages.py` | 连接栏、烧录、内存、擦除、设备页面与确认对话框；只产生操作请求 |
+| `ui/rtt_page.py` | RTT 终端页：会话状态、通道标签、终端视图、发送栏、采集设置、日志文件状态与保存开关；只产生请求，不直接访问 worker |
+| `ui/rtt_transcript.py` | 无 Qt 的 RTT 显示模型：按通道拼行、ANSI 颜色与日志级别、显示历史上限、过滤和当前视图导出格式 |
+| `ui/rtt_export.py` | 无 Qt 的完整日志导出：按顺序合并一次采集的文本日志分卷，没有文本日志时经 `rtt/textlog.py` 由 JSONL 生成；页面在后台线程调用 |
 | `ui/widgets.py` | 横幅、标记、分段切换、弹窗、居中列布局、内存位置条、虚拟 HEX 表格、日志面板 |
 | `ui/inspector.py` | 在后台线程解析固件文件，供烧录页预览；不访问探针 |
 | `ui/icons.py` / `ui/theme.py` | 按主题着色的矢量图标；浅色 / 深色主题、QSS 与调色板 |
 | `ui/client.py` | 以 `--worker` 启动工作进程、QProcess 生命周期、UTF-8 JSON 行收发、单任务约束、取消 |
-| `worker.py` | 协议入口、串行任务循环、日志事件（过滤已知无害的 pyOCD 警告）、异常分类与清理 |
+| `worker.py` | 协议入口、串行任务与 RTT 轮询调度、日志事件（过滤已知无害的 pyOCD 警告）、异常分类与清理 |
+| `core/events.py` | 异步协议输出、RTT 数据队列上限与显示丢包提示；不访问硬件 |
 | `core/models.py` | 配置、区域、数据段、擦除单元、参数校验、取消上下文 |
 | `core/images.py` | HEX / BIN / ELF 解析、不可变镜像、SHA256、地址重叠检查 |
 | `core/service.py` | 操作准备、一次性令牌、按内存图校验、读写与查空流程 |
+| `rtt/config.py` / `rtt/memory.py` | RTT 参数和 ELF 符号、控制块校验、增量扫描、环形缓冲读写 |
+| `rtt/controller.py` / `rtt/recording.py` | 长期采集状态机、通道解码、原探针重连、文本/JSONL 分卷与保留生命周期 |
+| `rtt/textlog.py` | 无 Qt 的日志拼行、ANSI 处理、提示文案和文件行格式；完整日志导出已复用，终端显示仍用 `ui/rtt_transcript.py`，尚未迁移 |
+| `rtt/cli.py` | 无 Qt 的 RTT 命令行入口，复用相同 service |
 | `backends/base.py` | 后端结构化 Protocol |
 | `backends/pyocd_backend.py` | CMSIS-DAP 发现、Session、Flash 算法与目标控制 |
 | `backends/demo.py` | 内存模拟探针，支持相同工作流 |
 | `settings.py` | JSON 项目预设读写 |
+| `paths.py` | 工具根目录与默认 RTT 日志位置，源码和打包运行均不依赖启动工作目录 |
 | `scripts/preview_ui.py` | 使用模拟后端生成实际桌面界面截图 |
 
 ## 通信和任务生命周期
@@ -39,9 +48,9 @@ UI 表单 → WorkerClient → QProcess stdin JSON行
 
 每个请求具有唯一任务 ID。工作进程启动先返回 `ready`，请求结果为 `result` 或 `error`；stdout 只传协议，库的其它输出进入 stderr。Qt 使用事件驱动读取两个管道，并以增量方式处理 UTF-8，硬件等待不会阻塞 UI 主线程。
 
-目前命令为 `discover`、`inspect`、`connect`、`disconnect`、`info`、`read`、`verify`、`prepare`、`execute`、`discard`、`control`。`cancel` 由输入线程处理，不排在正在执行的长任务之后；`shutdown` 在空闲时关闭 Session 后退出。
+目前命令为 `discover`、`inspect`、`connect`、`disconnect`、`info`、`read`、`verify`、`prepare`、`execute`、`discard`、`control`，以及 `rtt_start`、`rtt_stop`、`rtt_pause`、`rtt_resume`、`rtt_status`、`rtt_send`、`rtt_record`。`cancel` 由输入线程处理，不排在正在执行的长任务之后；`shutdown` 在空闲时停止采集、关闭 Session 后退出。
 
-客户端任一时刻只允许一个任务。启动只枚举探针，加载设置或项目配置都不会连接目标。工作进程保有连接，修改探针、芯片、时钟、Pack 或复位设置需要断开后重新连接。
+客户端任一时刻只允许一个有限任务。RTT 启动请求返回后持续在 worker 空闲时轮询，不占用客户端 busy；无任务 ID 的 `rtt_*` 事件通过 `WorkerClient.rtt_event` 分发。stdout 由独立输出线程写入，最多暂存 256 个 RTT 数据事件，消费者过慢时汇总显示缺口，不丢命令结果；本地记录先于事件交付。启动只枚举探针，加载设置或项目配置都不会连接目标。工作进程保有连接，修改探针、芯片、时钟、Pack 或复位设置需要断开后重新连接。
 
 界面把一次用户操作组织成一个流程（`Flow`）：烧录、校验、读写或擦除时，若还没有探针列表就先 `discover`，未连接就先 `connect`，再提交操作命令。流程期间输入锁定；取消会标记流程并向工作进程发送 `cancel`，后续步骤不再提交。结果显示在发起操作的页面上。
 
@@ -75,12 +84,16 @@ Flash 算法运行中不会从进度回调抛出取消异常。取消会等待�
 
 新增页面仅提交领域命令；新操作应先增加领域校验与服务方法，再增加后端能力及 UI。硬件适配器不调用 QMessageBox，也不直接更新控件。`info.capabilities` 用于界面按钮启用，避免后续后端暴露未实现的操作。
 
-OpenOCD 应实现相同后端契约，由适配器管理其进程与 Tcl 通道，不另起一个争抢相同 USB 探针的独立“工具页”。RTT 应作为由同一 worker 管理的长期采集任务，复用会话调度，在烧录前停止轮询，烧录后重新定位控制块并恢复。当前 worker 为有限任务模型，接入 RTT 时需明确增加订阅、接收背压与轮询调度，不能在 UI 主线程放无限读取循环。
+OpenOCD 应实现相同后端契约，由适配器管理其进程与 Tcl 通道，不另起一个争抢相同 USB 探针的独立“工具页”。RTT 已作为同一 worker 管理的长期采集任务接入，复用 backend 的 RAM 读写和内存图，不直接依赖 pyOCD。前台 prepare、execute、read、verify、control 自动暂停采集，成功后重新定位；失败或取消保持暂停，用户手动暂停也不会被自动恢复。RTT 不主动 halt/reset/resume CPU；重连只以 attach 打开原探针，显式连接/断开则停止采集。完整协议和边界见 [RTT 后端](rtt-backend.md)。
 
-首版不提供 Recover、外设寄存器写入、多核选择、RTT、串口或 OpenOCD。当前目标列表提供 pyOCD 内置目标，额外 Pack 可显式载入，复杂多核和 Secure 地址别名仍需专门适配。
+后端契约中的 `is_transport_error()` 区分通信异常和内部程序错误，RTT 不再将所有异常都归为探针断线。内存层记录最后一次目标读写的方向、地址、长度，控制器在 `last_fault` 保存失败阶段、异常类型、时钟和堆栈，便于重连后排查。记录清理失败不会阻塞新采集；ANSI 解析遇到损坏序列在换行、长度或写出边界恢复，公共 `format_text_header()` 供实时日志和原始记录导出复用。
+
+指定记录目录后，采集开始即创建文本和/或 JSONL 文件。采集运行状态与文件保留状态分别管理：停止只关闭文件，保留文件列表、字节数和记录器对象，允许断开目标后通过 `rtt_record` 改名保留；下次开始和正常退出清理未保留文件。内部锁保护其它实例及停止后待保存的临时记录，改名失败的保留意愿可跨进程退出恢复。默认不删旧卷，空间不足只停止记录，不影响探针采集。桌面页面已接入这些记录事件和设置，见 [桌面界面设计](ui-design.md#rtt-终端页)。
+
+当前不提供 Recover、外设寄存器写入、多核选择、串口或 OpenOCD。RTT 已有后端、命令行和桌面终端页，见 [UI 接入说明](rtt-ui-integration.md) 和 [桌面界面设计](ui-design.md#rtt-终端页)。当前目标列表提供 pyOCD 内置目标，额外 Pack 可显式载入，复杂多核和 Secure 地址别名仍需专门适配。
 
 ## 验证与发行边界
 
-自动化测试覆盖真实 Session 选项与精确探针匹配、非法地址与配置区、稀疏 HEX、ELF 物理加载段、固件快照、擦除预览、未覆盖数据保留、查空、读写校验、取消边界、页缓冲布局、进程协议与 `--worker` 入口、Qt 操作流程、拖放、文件更新检测、设置与布局。测试不连接真实硬件。
+自动化测试覆盖真实 Session 选项与精确探针匹配、非法地址与配置区、稀疏 HEX、ELF 物理加载段、固件快照、擦除预览、未覆盖数据保留、查空、读写校验、取消边界、页缓冲布局、进程协议与 `--worker` 入口、Qt 操作流程、拖放、文件更新检测、设置与布局，以及 RTT 环形回绕、短写、跨包解码、重定位、重连、记录和背压，RTT 终端的拼行、过滤、导出、发送队列、日志文件设置与保存开关、完整日志导出和整窗流程。测试不连接真实硬件。
 
 当前仍需用真实探针验证 nRF54L15 的双缓冲烧录（调整后的缓冲区）、全擦及配置区影响、读写一致性、不同 SWD 时钟、复位线、USB 断开、受保护目标连接失败行为。发行前记录探针型号、DAPLink 固件、芯片修订与依赖版本；版本锁文件是开发环境快照，不代表已经完成硬件认证。

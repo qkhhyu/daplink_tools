@@ -52,6 +52,17 @@ PATHS = {
     "shield": '<path d="M12 3 5 6v6c0 4.4 3 7.5 7 9 4-1.5 7-4.6 7-9V6l-7-3Z"/><path d="m9 12 2 2 4-4"/>',
     "more": '<circle cx="5" cy="12" r=".9" stroke-width="2.6"/><circle cx="12" cy="12" r=".9" stroke-width="2.6"/><circle cx="19" cy="12" r=".9" stroke-width="2.6"/>',
     "map": '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10"/>',
+    "terminal": '<rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="M2.5 8.5h19M6.5 12.5l2.5 2-2.5 2m4.5 0h5"/>',
+    "search": '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/>',
+    "send": '<path d="M21 3 10.5 13.5"/><path d="m21 3-6.5 18-4-7.5L3 9.5 21 3Z"/>',
+    "trash": '<path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+    "follow": '<path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/>',
+    "clock": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    "record": '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="1.8" stroke-width="4.4"/>',
+    "eye_off": '<path d="m3 3 18 18M10.6 5.1A10 10 0 0 1 12 5c7 0 10 7 10 7a17 17 0 0 1-3 4M6.6 6.6C3.8 8.4 2 12 2 12s3 7 10 7a9.6 9.6 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
+    "hex": '<path d="M7 4 3 12l4 8M17 4l4 8-4 8"/><path d="m10 16 4-8"/>',
+    "popout": '<path d="M14 3h7v7m0-7-9 9"/><path d="M19 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/>',
+    "dock": '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="m17 7-7 7m0-5v5h5"/>',
 }
 
 SIZES = (16, 20, 24, 32, 40, 48, 64)

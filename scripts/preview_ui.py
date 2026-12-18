@@ -23,6 +23,7 @@ def main() -> int:
     parser.add_argument("--width", type=int, default=1180)
     parser.add_argument("--height", type=int, default=780)
     parser.add_argument("--theme", choices=["light", "dark", "both"], default="both")
+    parser.add_argument("--only", choices=["all", "rtt"], default="all", help="capture only the RTT page")
     parser.add_argument("--native", action="store_true", help="render through the window system")
     args = parser.parse_args()
     if not args.native:
@@ -78,6 +79,7 @@ def main() -> int:
         settings.unlink(missing_ok=True)
         window = MainWindow(demo=True, settings_path=str(settings))
         window._set_theme(mode)
+        window.rtt.record_dir.setText(str(output / "rtt-logs"))  # Capture logs stay with the previews.
         window.resize(args.width, args.height)
         window.show()
 
@@ -89,8 +91,98 @@ def main() -> int:
         def idle() -> bool:
             return window.client.ready and not window.client.busy and window._flow is None
 
+        def rtt_states() -> None:
+            rtt = window.rtt
+
+            def rtt_running(after: int = 0) -> bool:
+                snapshot = rtt.snapshot
+                return idle() and snapshot.get("state") == "running" and snapshot.get("generation", 0) > after
+
+            def send(text: str, hex_mode: bool = False) -> None:
+                rtt.send_mode.setCurrentIndex(1 if hex_mode else 0)
+                rtt.input.setText(text)
+                rtt._send()
+                pump(0.4)
+
+            window._navigate(4)
+            save("14-rtt-idle")
+            window._rtt_start()
+            wait(rtt_running)
+            pump(2.2)  # A few heartbeats from the demo firmware.
+            send("help")
+            send("版本 1.2.0，你好 RTT")
+            send("01 02 A0 FF", hex_mode=True)
+            send("status")
+            pump(1.2)
+            save("15-rtt-running")
+
+            rtt.tabs.select(0)
+            rtt.filter.setText("echo")
+            rtt._apply_filter()
+            save("16-rtt-filter")
+            rtt.filter.clear()
+            rtt._apply_filter()
+            rtt.tabs.select(None)
+            rtt.hex_button.setChecked(True)
+            pump(0.2)  # Let the filter's clear button finish fading out.
+            save("17-rtt-hex")
+            rtt.hex_button.setChecked(False)
+
+            # Flash from the terminal: the window stays here and the new firmware's boot shows up.
+            generation = rtt.snapshot.get("generation", 0)
+            window._choose_firmware(str(firmware))
+            wait(lambda: window._image is not None)
+            window._flash_shortcut()
+            wait(lambda: rtt_running(generation))
+            pump(1.2)
+            save("18-rtt-after-flash")
+
+            # A failed operation leaves capture paused until the operator resumes it.
+            bad = output / "bad-address.bin"
+            bad.write_bytes(b"\x01\x02\x03\x04")
+            window._choose_firmware(str(bad))
+            window.program.base.setText("0x40000000")
+            wait(lambda: window._image is not None)
+            window._flash_shortcut()
+            wait(lambda: idle() and rtt.snapshot.get("reason") == "operation_failed")
+            save("19-rtt-paused")
+            window._rtt_command("rtt_resume")
+            wait(rtt_running)
+
+            window.resize(window.minimumSize())  # The settings panel folds away on its own.
+            save("20-rtt-minimum-size")
+            window.resize(args.width, args.height)
+
+            # The terminal in a window of its own; the main window keeps a placeholder.
+            window._detach_rtt()
+            pump(0.6)
+            save("21-rtt-window", window.rtt_window)
+            save("22-rtt-placeholder")
+            window._dock_rtt(True)
+            rtt.set_font_size(11)  # Smaller text, more lines.
+            pump(0.3)
+            save("23-rtt-small-text")
+            rtt.set_font_size(13)
+
+            # Log files: the menu, the complete log exported while capturing, then after stopping.
+            menu = rtt.more_button.menu()
+            menu.popup(rtt.more_button.mapToGlobal(rtt.more_button.rect().bottomLeft()))
+            pump(0.3)
+            save("24-rtt-menu", menu)
+            menu.hide()
+            rtt.export_full_to(str(output / f"{mode}-rtt-full.log"))
+            wait(lambda: rtt.banner.title.text() in ("已导出完整日志", "导出完整日志失败"))
+            save("25-rtt-export")
+            window._rtt_command("rtt_stop")
+            wait(lambda: idle() and not rtt.snapshot.get("enabled"))
+            rtt.settings_area.ensureWidgetVisible(rtt.record_status)
+            save("26-rtt-logs-stopped")
+
         try:
             wait(lambda: idle() and window.connection.probe_count() == 1)
+            if args.only == "rtt":
+                rtt_states()
+                continue
             window._recent = [str(path) for path in others]
             window.program.set_recent(window._recent)
             save("01-program-empty")
@@ -170,6 +262,8 @@ def main() -> int:
             window._choose_firmware(str(firmware))
             wait(lambda: window._image is not None)
             save("13-minimum-size")
+            window.resize(args.width, args.height)
+            rtt_states()
         except TimeoutError as exc:
             errors.append(f"{mode}: {exc}")
         finally:

@@ -217,6 +217,21 @@ class Pill(QLabel):
         set_prop(self, "pill", level)
 
 
+class LinkPill(Pill):
+    """A pill that can be clicked, for example to open the page behind a background state."""
+
+    clicked = Signal()
+
+    def __init__(self, text: str = "", level: str = "neutral", parent=None):
+        super().__init__(text, level, parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
+
+
 class Dot(QLabel):
     def __init__(self, level: str = "neutral", parent=None):
         super().__init__(parent)

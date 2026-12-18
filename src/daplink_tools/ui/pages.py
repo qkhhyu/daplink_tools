@@ -202,7 +202,7 @@ def ranges_text(ranges: list[dict], limit: int = 8) -> str:
 class Page(QWidget):
     """A titled page that scrolls when the window is small and centres on wide screens."""
 
-    def __init__(self, title: str, subtitle: str, parent=None):
+    def __init__(self, title: str, subtitle: str, parent=None, max_width: int = 1120):
         super().__init__(parent)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -212,20 +212,22 @@ class Page(QWidget):
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         host = QWidget()
         host.setObjectName("scrollBody")
-        self.body = centered_column(host)
-        header = QHBoxLayout()
-        header.setSpacing(12)
+        self.body = centered_column(host, max_width=max_width)
+        self.header_bar = QWidget()  # A page may put its own state in this row, or hide it.
+        self.header = QHBoxLayout(self.header_bar)
+        self.header.setContentsMargins(0, 0, 0, 0)
+        self.header.setSpacing(12)
         titles = QVBoxLayout()
         titles.setSpacing(2)
         self.title = label(title, "heading")
         self.subtitle = label(subtitle, "muted", wrap=True)
         titles.addWidget(self.title)
         titles.addWidget(self.subtitle)
-        header.addLayout(titles, 1)
+        self.header.addLayout(titles, 1)
         self.header_actions = QHBoxLayout()
         self.header_actions.setSpacing(8)
-        header.addLayout(self.header_actions)
-        self.body.addLayout(header)
+        self.header.addLayout(self.header_actions)
+        self.body.addWidget(self.header_bar)
         self.banner = Banner()
         self.body.addWidget(self.banner)
         self.scroll.setWidget(host)
