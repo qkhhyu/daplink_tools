@@ -21,6 +21,9 @@ dev = ["pytest>=8,<10", "pytest-qt>=4.4,<5", "ruff>=0.11,<1"]
 [project.gui-scripts]
 daplink-tools = "daplink_tools.app:main"
 
+[project.scripts]
+daplink-rtt = "daplink_tools.rtt.cli:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

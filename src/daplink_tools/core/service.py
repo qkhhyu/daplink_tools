@@ -6,6 +6,7 @@ import uuid
 from dataclasses import dataclass
 
 from daplink_tools.backends.base import Backend
+from daplink_tools.rtt.controller import RttController
 
 from .images import FirmwareImage, load_image
 from .models import (
@@ -38,9 +39,10 @@ class OperationService:
     No file is read again after the operator reviews its address ranges and SHA256.
     """
 
-    def __init__(self, backend: Backend):
+    def __init__(self, backend: Backend, emit=None):
         self.backend = backend
         self._prepared: dict[str, PreparedOperation] = {}
+        self.rtt = RttController(backend, emit)
 
     def _require_connected(self) -> None:
         if not self.backend.connected:
@@ -254,6 +256,39 @@ class OperationService:
             raise
 
     def dispatch(self, command: str, params: dict, ctx: OperationContext) -> dict:
+        if command.startswith("rtt_"):
+            if command == "rtt_start":
+                return self.rtt.start(params)
+            if command == "rtt_stop":
+                return self.rtt.stop()
+            if command == "rtt_pause":
+                return self.rtt.pause()
+            if command == "rtt_resume":
+                return self.rtt.resume()
+            if command == "rtt_status":
+                return self.rtt.status()
+            if command == "rtt_record":
+                return self.rtt.record(params)
+            if command == "rtt_send":
+                self._require_connected()
+                return self.rtt.send(params)
+            raise ToolError(f"不支持的 RTT 命令：{command}")
+        if command in {"connect", "disconnect"}:
+            self.rtt.stop(command)
+        suspended = (
+            self.rtt.suspend_operation()
+            if command in {"execute", "control", "read", "verify", "prepare"}
+            else False
+        )
+        success = False
+        try:
+            result = self._dispatch(command, params, ctx)
+            success = True
+            return result
+        finally:
+            self.rtt.operation_finished(suspended, success)
+
+    def _dispatch(self, command: str, params: dict, ctx: OperationContext) -> dict:
         if command == "discover":
             return {"probes": self.backend.discover(), "targets": self.backend.targets()}
         if command == "inspect":

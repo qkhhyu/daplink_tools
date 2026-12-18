@@ -128,6 +128,12 @@ class PyOcdBackend:
         if session is not None:
             session.close()
 
+    @staticmethod
+    def is_transport_error(error: Exception) -> bool:
+        from pyocd.core.exceptions import ProbeError, TransferError
+
+        return isinstance(error, (ProbeError, TransferError, OSError))
+
     @property
     def target(self):
         if self.session is None:
@@ -178,7 +184,16 @@ class PyOcdBackend:
             "reset_type": self.config.reset_type,
             "state": target.get_state().name,
             "regions": [region.to_dict() for region in self.regions()],
-            "capabilities": ["program", "verify", "read", "write", "erase_range", "erase_all", "control"],
+            "capabilities": [
+                "program",
+                "verify",
+                "read",
+                "write",
+                "erase_range",
+                "erase_all",
+                "control",
+                "rtt",
+            ],
         }
 
     def erase_units(self, address: int, length: int) -> list[EraseUnit]:

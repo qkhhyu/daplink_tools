@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import struct
+import time
+
 from daplink_tools.core.models import (
     ConnectionConfig,
     EraseUnit,
@@ -27,6 +30,9 @@ class DemoBackend:
             0x00FFD000: bytearray(b"\xff" * 0x1000),
             0x20000000: bytearray(0x40000),
         }
+        self._rtt_boot = 0
+        self._rtt_heartbeat = 0.0
+        self._init_rtt()
 
     def discover(self) -> list[dict]:
         return [{"id": "DEMO-CMSIS-DAP-001", "description": "模拟探针 · 不访问硬件"}]
@@ -45,6 +51,10 @@ class DemoBackend:
     def disconnect(self) -> None:
         self.connected, self.config = False, None
 
+    @staticmethod
+    def is_transport_error(error: Exception) -> bool:
+        return isinstance(error, OSError)  # Simulated transfer failures; no pyOCD import.
+
     def info(self) -> dict:
         return {
             "backend": "DEMO · 不访问硬件",
@@ -56,7 +66,16 @@ class DemoBackend:
             "reset_type": self.config.reset_type if self.config else "",
             "state": self.state,
             "regions": [region.to_dict() for region in self._regions],
-            "capabilities": ["program", "verify", "read", "write", "erase_range", "erase_all", "control"],
+            "capabilities": [
+                "program",
+                "verify",
+                "read",
+                "write",
+                "erase_range",
+                "erase_all",
+                "control",
+                "rtt",
+            ],
         }
 
     def regions(self) -> list[Region]:
@@ -115,4 +134,55 @@ class DemoBackend:
         if action not in {"halt", "resume", "reset", "reset_halt"}:
             raise ToolError("未知目标控制操作")
         self.state = "HALTED" if action in {"halt", "reset_halt"} else "RUNNING"
+        if action in {"reset", "reset_halt"}:
+            self._init_rtt()
         return {"action": action, "state": self.state}
+
+    def _init_rtt(self) -> None:
+        """32-bit demo firmware, laid out exactly like a target RTT control block."""
+        from daplink_tools.rtt.memory import DESCRIPTOR, HEADER, RTT_ID
+
+        self._rtt_boot += 1
+        address = 0x20010000
+        self.write_ram(address, HEADER.pack(RTT_ID, 2, 1))
+        for index, (name, buffer) in enumerate(
+            [(b"Terminal\0", 0x20011000), (b"Events\0", 0x20012000), (b"Terminal\0", 0x20013000)]
+        ):
+            name_address = 0x20010100 + index * 32
+            self.write_ram(name_address, name)
+            self.write_ram(buffer, bytes(4096))
+            self.write_ram(
+                address + HEADER.size + index * DESCRIPTOR.size,
+                DESCRIPTOR.pack(name_address, buffer, 4096, 0, 0, 0),
+            )
+        self._rtt_push(0, f"[INF] Demo boot {self._rtt_boot}; RTT ready\n".encode())
+        self._rtt_heartbeat = time.monotonic()
+
+    def _rtt_push(self, channel: int, data: bytes) -> int:
+        desc = 0x20010000 + 24 + channel * 24
+        words = list(struct.unpack("<6I", self.read(desc, 24)))
+        _, buffer, size, write, read, _ = words
+        count = min(len(data), (read - write - 1) % size)
+        first = min(count, size - write)
+        self.write_ram(buffer + write, data[:first])
+        self.write_ram(buffer, data[first:count])
+        self.write_ram(desc + 12, struct.pack("<I", (write + count) % size))
+        return count
+
+    def rtt_tick(self) -> None:
+        if self.state != "RUNNING":
+            return
+        desc = 0x20010000 + 24 + 2 * 24
+        _, buffer, size, write, read, _ = struct.unpack("<6I", self.read(desc, 24))
+        count = (write - read) % size
+        if count:
+            first = min(count, size - read)
+            data = self.read(buffer + read, first)
+            if first < count:
+                data += self.read(buffer, count - first)
+            self.write_ram(desc + 16, struct.pack("<I", write))
+            self._rtt_push(0, b"[ECHO] " + data)
+        now = time.monotonic()
+        if now - self._rtt_heartbeat >= 1:
+            self._rtt_push(1, b"[DBG] heartbeat\n")
+            self._rtt_heartbeat = now

@@ -11,6 +11,7 @@ import threading
 import time
 import traceback
 
+from .core.events import EventWriter
 from .core.models import Cancelled, OperationContext, ToolError
 from .core.service import OperationService
 
@@ -27,12 +28,8 @@ def main(argv: list[str] | None = None) -> int:
     sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
     output = sys.stdout
     sys.stdout = sys.stderr
-    lock = threading.Lock()
-
-    def emit(event: dict) -> None:
-        with lock:
-            output.write(json.dumps(event, ensure_ascii=False) + "\n")
-            output.flush()
+    writer = EventWriter(output)
+    emit = writer.emit
 
     class EventLogHandler(logging.Handler):
         def emit(self, record):
@@ -49,7 +46,7 @@ def main(argv: list[str] | None = None) -> int:
         from .backends.pyocd_backend import PyOcdBackend
 
         backend = PyOcdBackend()
-    service = OperationService(backend)
+    service = OperationService(backend, emit)
     requests: queue.Queue = queue.Queue()
     cancellations: dict[str, threading.Event] = {}
     cancel_lock = threading.Lock()
@@ -86,7 +83,13 @@ def main(argv: list[str] | None = None) -> int:
     threading.Thread(target=receive, name="request-reader", daemon=True).start()
     try:
         while True:
-            request, cancel = requests.get()
+            # Background capture and foreground operations share this owner thread. No second
+            # pyOCD session, polling thread, or simultaneous USB operation is created for RTT.
+            try:
+                request, cancel = requests.get(timeout=service.rtt.wait_timeout())
+            except queue.Empty:
+                service.rtt.poll()
+                continue
             task_id, command = request["id"], request.get("command")
             if command == "shutdown":
                 break
@@ -132,7 +135,13 @@ def main(argv: list[str] | None = None) -> int:
                 with cancel_lock:
                     cancellations.pop(task_id, None)
     finally:
-        backend.disconnect()
+        try:
+            try:
+                service.rtt.shutdown()
+            finally:
+                backend.disconnect()
+        finally:
+            writer.close()
     return 0
 
 

@@ -15,6 +15,7 @@ __pycache__/
 # Local hardware data, firmware, logs and tool installations
 /firmware/
 /logs/
+/rtt/
 /captures/
 /backups/
 /tools/

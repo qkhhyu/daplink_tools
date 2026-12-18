@@ -1,0 +1,20 @@
+"""Locations relative to the tool installation, independent of the launch directory."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+
+def tool_root() -> Path:
+    """Use the checkout for source runs, or the executable directory for installed/frozen runs."""
+    if not getattr(sys, "frozen", False):
+        root = Path(__file__).resolve().parents[2]
+        if (root / "pyproject.toml").is_file() and (root / "src" / "daplink_tools").is_dir():
+            return root
+    return Path(sys.executable).resolve().parent
+
+
+def default_record_dir() -> Path:
+    """The recorder creates this directory when recording starts, including missing parents."""
+    return tool_root() / "rtt"
