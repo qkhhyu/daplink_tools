@@ -1,17 +1,20 @@
 # DAPLink Tools
 
-基于 PySide6 和 pyOCD 的 CMSIS-DAP / DAPLink 桌面工具。当前实现烧录、擦除、内存读写和目标控制；默认目标为 nRF54L15。RTT 已实现后端、命令行和桌面终端页；OpenOCD 仍处于规划阶段。
+基于 PySide6 和 pyOCD 的 CMSIS-DAP / DAPLink 桌面工具，也可通过 pyOCD 的 J-Link 驱动使用 J-Link。当前实现烧录、擦除、内存读写和目标控制；默认目标为 nRF54L15。RTT 已实现后端、命令行和桌面终端页；OpenOCD 仍处于规划阶段。J-Link 支持目前只经过模拟和适配测试，尚未实机验证。
 
 ## 启动桌面工具
 
 已建立本地 `.venv`。在当前电脑上双击 `run_gui.bat` 即可启动；首次换电脑时先运行 `setup_dev.bat`，需要 Python 3.10 或更高版本。
 
 ```powershell
-# 使用真实 CMSIS-DAP 探针；启动时仅枚举 USB，第一次烧录、读写或点击连接时才打开目标
+# 使用真实探针（CMSIS-DAP，装有 SEGGER 软件包时也包括 J-Link）；启动时仅枚举，第一次烧录、读写或点击连接时才打开目标
 .\run_gui.bat
 
-# 模拟模式：不访问硬件，可以验证完整烧录、读写、擦除流程
+# 模拟模式：不访问硬件，可以验证完整烧录、读写、擦除流程；默认模拟 CMSIS-DAP 与 J-Link 各一台
 .\run_gui.bat --demo
+
+# 模拟其它探针情况：missing_sdk（J-Link 软件库缺失）、jlink_busy、duplicate_serial、no_probes
+.\run_gui.bat --demo --demo-scenario missing_sdk
 
 # 加载项目预设，不自动连接或执行操作
 .\run_gui.bat --profile examples\nrf54l15.json
@@ -33,7 +36,7 @@ python -m venv .venv
 - 固件：HEX / BIN / ELF / AXF / OUT。可拖到窗口任意位置、Ctrl+O 选择，或从最近使用（最多 8 个）中点选。选中后在后台解析，显示大小、地址段、SHA256 和各段在芯片内存中的位置。BIN 基地址必须明确填写；ELF 使用物理加载地址，忽略 BSS，只接受 32 位小端 ELF。
 - 重新编译：监视选中的文件；构建产物更新后自动重新解析并标记“文件已更新”。烧录成功后标记“已于 HH:MM:SS 烧录”。烧录时总是重新读取文件，并以准备阶段的数据快照写入。
 - 地址检查：落在 Flash 之外或配置区（如 UICR）的地址段，预览时就标红说明，烧录时拒绝。内存布局按目标记住，未连接时也能预览。
-- 探针与连接：只枚举 CMSIS-DAP，按完整序列号选择；目标可搜索输入，也可显式加载 CMSIS-Pack。SWD 时钟 100 kHz 至 20 MHz，默认 10 MHz（与原 BAT 一致）。连接模式、复位方式和 Pack 在连接栏的设置弹窗中；更改须先断开。
+- 探针与连接：同时枚举 CMSIS-DAP 和 J-Link，列表写明类型；按“后端 + 探针类型 + 完整序列号”选择，不同类型序列号相同也不会混淆，同一类型序列号重复则拒绝连接。没有安装 J-Link 软件包时，列表末尾说明原因，CMSIS-DAP 照常可用。J-Link 不由本工具给目标供电，不弹 SEGGER 的选择窗口。目标可搜索输入，也可显式加载 CMSIS-Pack。SWD 时钟 100 kHz 至 20 MHz，默认 10 MHz（与原 BAT 一致）；设备页显示的是请求值，探针报告实际值时另外标出。连接模式、复位方式和 Pack 在连接栏的设置弹窗中；更改须先断开。
 
 - 内存：Flash / RAM 按地址读取，按区域快速跳转，HEX 与 ASCII 表格，复制、完整 BIN 导出；按地址写 HEX 字节或 BIN 文件并读回校验。单次读取或镜像有效数据最大 16 MiB，表格最多预览前 64 KiB。
 - 擦除：按地址范围擦除（输入时实时显示对齐后的实际擦除块）和整片擦除，完成后读回查空。按地址写入和擦除都先列出实际范围，确认后才执行。
@@ -41,7 +44,7 @@ python -m venv .venv
 - RTT 终端：开始采集时若未连接，以附加方式连接（不复位、不暂停目标）；自动扫描 RAM、指定控制块地址或用 ELF `_SEGGER_RTT` 符号定位。多通道标签、主机接收时间、过滤（Ctrl+F）、暂停显示、HEX 视图；按文本或 HEX 发送到下行通道，换行符可选，↑ ↓ 调出最近发送，目标缓冲区满时自动续写且可取消。开始采集即写日志文件（可读 `.log` 和原始 `.jsonl`，分卷，默认在工具根目录下的 `rtt`），标题行“保存日志”决定保留还是在下次开始时删除，采集中和停止后都能切换；“⋯”菜单导出完整日志（合并各卷），或复制、导出当前视图。采集在后台持续，切换页面不中断；在 RTT 页按 F5 烧录会留在本页，直接看到新固件的启动日志；前台操作失败时采集保持暂停，由用户恢复。
 - 辅助：浅色 / 深色 / 跟随系统主题；底部日志（Ctrl+L，有错误时显示计数）；JSON 项目配置；关闭时保存窗口和上次参数；工作进程重启；在安全边界取消。快捷键 Ctrl+1…5 切换页面，Ctrl+Enter 在烧录页开始烧录。
 
-记住的探针不在时，自动操作会停止，不会选择另一台探针继续烧录、写入或擦除。请重新连接原探针并刷新，或在列表中明确选择其它设备。烧录结果根据后端实际返回的状态显示；校验通过但目标仍暂停、锁死或状态未知时，会提示运行状态需要确认。
+记住的探针（类型和完整序列号）不在时，自动操作会停止，不会选择另一台探针或另一种类型继续烧录、写入或擦除。请重新连接原探针并刷新，或在列表中明确选择其它设备。旧版本保存的设置和项目配置没有探针类型，按 CMSIS-DAP 处理。烧录结果根据后端实际返回的状态显示；校验通过但目标仍暂停、锁死或状态未知时，会提示运行状态需要确认。
 
 界面设置保存在 `%LOCALAPPDATA%\DAPLinkTools\DAPLinkTools\settings.local.json`，模拟模式单独保存。项目配置只包含连接、操作和 RTT 采集参数，不含窗口状态，可以放进固件仓库给同事使用。
 
@@ -65,11 +68,11 @@ Flash 写入默认保留涉及擦除块中未覆盖的数据，仍会使用目�
 
 记录后端在指定目录后从采集开始写盘，默认生成可读 `.log` 和带文件头的 JSONL，记录实际收发及状态变化。新增 `record_keep` 与 `rtt_record`，支持采集中或停止后决定保留；临时文件在下次开始或正常退出时清理。默认不删旧卷，磁盘剩余空间低于 512 MiB 时停止记录并告警，采集继续。桌面 RTT 页已接入保存开关、日志文件设置和完整日志导出，见 [桌面界面设计](docs/ui-design.md#rtt-终端页)。
 
-真实目标需先运行 `python -m daplink_tools.rtt.cli --list` 枚举，再通过 `--probe` 指定完整序列号；固件须已启用 RTT，命令行使用 attach 连接。本阶段只做模拟验证，未执行实机验收。完整用法和协议见 [RTT 后端说明](docs/rtt-backend.md)，UI 需求和接线方式见 [RTT UI 接入说明](docs/rtt-ui-integration.md)。
+真实目标需先运行 `python -m daplink_tools.rtt.cli --list` 枚举（同时列出各驱动的状态），再通过 `--probe` 指定完整序列号；J-Link 另加 `--probe-type jlink`，默认 `cmsisdap`。固件须已启用 RTT，命令行使用 attach 连接。本阶段只做模拟验证，未执行实机验收。完整用法和协议见 [RTT 后端说明](docs/rtt-backend.md)，UI 需求和接线方式见 [RTT UI 接入说明](docs/rtt-ui-integration.md)。
 
 ## 架构与开发
 
-见 [实现架构](docs/architecture.md)、[界面设计](docs/ui-design.md) 和 [功能与技术路线](docs/desktop-tool-design.md)。原始 BAT 保留不变，便于对照与回归。
+见 [实现架构](docs/architecture.md)、[界面设计](docs/ui-design.md)、[多探针接口](docs/probe-api.md)、[开发计划](docs/development-plan.md) 和 [功能与技术路线](docs/desktop-tool-design.md)。原始 BAT 保留不变，便于对照与回归。
 
 ```powershell
 $env:QT_QPA_PLATFORM = "offscreen"

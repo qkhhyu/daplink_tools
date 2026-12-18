@@ -6,28 +6,32 @@
 
 | 路径 | 职责 |
 | --- | --- |
-| `app.py` | 唯一入口：默认启动窗口；`--worker` 启动硬件工作进程，该路径不导入 Qt |
+| `app.py` | 唯一入口：默认启动窗口；`--worker` 启动硬件工作进程，该路径不导入 Qt；`--demo --demo-scenario` 选择模拟探针场景 |
 | `ui/main_window.py` | 窗口、操作流程编排（自动查找 / 连接 → 操作）、确认、状态、设置与项目配置；RTT 命令、事件分发和发送队列 |
 | `ui/pages.py` | 连接栏、烧录、内存、擦除、设备页面与确认对话框；只产生操作请求 |
+| `ui/probe_model.py` | 无 Qt 的探针发现模型：新旧发现格式转换、驱动状态文案、身份与选择保留、按 worker 能力组装连接请求 |
 | `ui/rtt_page.py` | RTT 终端页：会话状态、通道标签、终端视图、发送栏、采集设置、日志文件状态与保存开关；只产生请求，不直接访问 worker |
 | `ui/rtt_transcript.py` | 无 Qt 的 RTT 显示模型：按通道拼行、ANSI 颜色与日志级别、显示历史上限、过滤和当前视图导出格式 |
 | `ui/rtt_export.py` | 无 Qt 的完整日志导出：按顺序合并一次采集的文本日志分卷，没有文本日志时经 `rtt/textlog.py` 由 JSONL 生成；页面在后台线程调用 |
 | `ui/widgets.py` | 横幅、标记、分段切换、弹窗、居中列布局、内存位置条、虚拟 HEX 表格、日志面板 |
 | `ui/inspector.py` | 在后台线程解析固件文件，供烧录页预览；不访问探针 |
 | `ui/icons.py` / `ui/theme.py` | 按主题着色的矢量图标；浅色 / 深色主题、QSS 与调色板 |
-| `ui/client.py` | 以 `--worker` 启动工作进程、QProcess 生命周期、UTF-8 JSON 行收发、单任务约束、取消 |
-| `worker.py` | 协议入口、串行任务与 RTT 轮询调度、日志事件（过滤已知无害的 pyOCD 警告）、异常分类与清理 |
+| `ui/client.py` | 以 `--worker` 启动工作进程、QProcess 生命周期、UTF-8 JSON 行收发、单任务约束、取消；`error_detail` 在 `failed` 之前转发完整错误事件（code、details） |
+| `worker.py` | 协议入口、串行任务与 RTT 轮询调度、日志事件（过滤已知无害的 pyOCD 警告）、异常分类与清理；错误事件带 `code` 和 `details` |
 | `core/events.py` | 异步协议输出、RTT 数据队列上限与显示丢包提示；不访问硬件 |
-| `core/models.py` | 配置、区域、数据段、擦除单元、参数校验、取消上下文 |
+| `core/models.py` | 配置（连接身份 backend / probe_type / probe_id）、区域、数据段、擦除单元、参数校验、取消上下文 |
+| `core/errors.py` | `ToolError`（可带错误码和 details）与 `Cancelled` |
+| `core/probes.py` | 无 Qt、无 USB 的探针身份：类型与后端常量、发现描述和驱动状态、精确匹配与错误码、旧配置规范化 |
 | `core/images.py` | HEX / BIN / ELF 解析、不可变镜像、SHA256、地址重叠检查 |
 | `core/service.py` | 操作准备、一次性令牌、按内存图校验、读写与查空流程 |
 | `rtt/config.py` / `rtt/memory.py` | RTT 参数和 ELF 符号、控制块校验、增量扫描、环形缓冲读写 |
 | `rtt/controller.py` / `rtt/recording.py` | 长期采集状态机、通道解码、原探针重连、文本/JSONL 分卷与保留生命周期 |
 | `rtt/textlog.py` | 无 Qt 的日志拼行、ANSI 处理、提示文案和文件行格式；完整日志导出已复用，终端显示仍用 `ui/rtt_transcript.py`，尚未迁移 |
-| `rtt/cli.py` | 无 Qt 的 RTT 命令行入口，复用相同 service |
+| `rtt/cli.py` | 无 Qt 的 RTT 命令行入口，复用相同 service；`--probe-type` 选择驱动 |
 | `backends/base.py` | 后端结构化 Protocol |
-| `backends/pyocd_backend.py` | CMSIS-DAP 发现、Session、Flash 算法与目标控制 |
-| `backends/demo.py` | 内存模拟探针，支持相同工作流 |
+| `backends/probe_registry.py` | pyOCD 探针驱动注册表（CMSIS-DAP、J-Link）：各驱动独立报告状态和枚举，按完整身份精确解析；一个驱动失败不影响另一个 |
+| `backends/pyocd_backend.py` | 经注册表发现和选择探针、Session（J-Link 不供电、不弹窗）、Flash 算法与目标控制；占用与目标连接失败分别给出错误码 |
+| `backends/demo.py` | 内存模拟探针，支持相同工作流；场景模拟混合类型、缺少 J-Link 软件库、占用、重复序列号和无探针 |
 | `settings.py` | JSON 项目预设读写 |
 | `paths.py` | 工具根目录与默认 RTT 日志位置，源码和打包运行均不依赖启动工作目录 |
 | `scripts/preview_ui.py` | 使用模拟后端生成实际桌面界面截图 |
@@ -54,7 +58,9 @@ UI 表单 → WorkerClient → QProcess stdin JSON行
 
 界面把一次用户操作组织成一个流程（`Flow`）：烧录、校验、读写或擦除时，若还没有探针列表就先 `discover`，未连接就先 `connect`，再提交操作命令。流程期间输入锁定；取消会标记流程并向工作进程发送 `cancel`，后续步骤不再提交。结果显示在发起操作的页面上。
 
-探针选择按完整序列号保留。已记住或手动选择的探针缺失时，列表保持未选中并中止自动连接，不能回退到第一台其它探针。加载项目配置也遵循这一规则；更换设备须由用户在列表中明确选择。
+探针按身份 `(backend, probe_type, probe_id)` 选择和保留，`probe_id` 是驱动报告的完整序列号；不同类型的相同序列号是两台设备。已记住或手动选择的探针缺失时，列表保持未选中并中止自动连接，不能回退到第一台其它探针或另一种类型。加载项目配置也遵循这一规则；更换设备须由用户在列表中明确选择。没有类型字段的旧设置、旧项目配置按 CMSIS-DAP 处理。
+
+`discover` 的结果带 `probe_schema=2`、各驱动状态和带类型的探针描述（字段见 [多探针接口](probe-api.md)）。界面只有在收到这种结果时才发送 backend / probe_type；旧格式的发现结果按 CMSIS-DAP 解释，旧 worker 不会收到 J-Link 请求。连接失败的错误码决定提示标题；驱动不可用、探针未找到或无法区分时，界面在失败后静默重新查找一次，让列表反映当前设备，但不改变选择。
 
 ## 操作准备与执行
 
@@ -72,7 +78,9 @@ Flash 编程只使用 sector 策略，不允许 `auto` 隐式选择全擦。`kee
 
 ## pyOCD 适配与取消边界
 
-pyOCD 当前固定为 0.45.1。Session 显式设置 `auto_unlock=False`、`resume_on_disconnect=False`，关闭寄存器与内存缓存、禁止从 ELF 替代真实读回，并禁用项目配置自动加载。会话的项目目录为空的临时目录，避免隐式执行工作目录下的 `pyocd_user.py`。
+pyOCD 当前固定为 0.45.1。Session 显式设置 `auto_unlock=False`、`resume_on_disconnect=False`、`dap_protocol="swd"`，关闭寄存器与内存缓存、禁止从 ELF 替代真实读回，并禁用项目配置自动加载。会话的项目目录为空的临时目录，避免隐式执行工作目录下的 `pyocd_user.py`。
+
+探针不经 pyOCD 的按 ID 查找（它找不到完全相同的 ID 时会按子串匹配），而是由注册表调用各驱动类自己的枚举，再按完整 `unique_id` 精确比较。J-Link 经 pyOCD 自带的驱动和 pylink 使用，SEGGER 软件库须单独安装；软件库在后端启动后才装上的，需要重启后端。J-Link 会话设置 `jlink.power=False`（不给目标供电）和 `jlink.non_interactive=True`（不弹 SEGGER 对话框），不设置 `jlink.device`，目标仍用 pyOCD 的目标名。驱动明确报告占用（EBUSY、libusb busy 或驱动的占用文本）时返回 `PROBE_BUSY`，其它打开失败一律为 `TARGET_CONNECT_FAILED` 并保留原因。pyOCD 的探针接口不提供实际生效的 SWD 时钟，所以 `info.actual_frequency` 目前为 null，`frequency` 是请求值；以后能确认实际值的驱动再填写。
 
 pyOCD 0.45–0.47 自带的 nRF54L15 算法把两个页缓冲区放在 `0x20001000` 和 `0x20001004`：间距按算法的 4 字节页计算，而 pyOCD 按 4 KiB 页烧写。双缓冲时，CPU 在算法写当前页的同时装入下一页，正好覆盖仍在写入的数据；nRF54LM20A 的缓冲区则落在算法栈内。适配器在每次烧录前检查所有 Flash 区域的缓冲区：若相互重叠、与算法代码或栈重叠，或不在 RAM 内，就移到算法工作区之后、按页对齐的位置（nRF54L15 为 `0x20001000`、`0x20002000`），能放下两个时保留双缓冲，否则用单缓冲；都放不下则拒绝烧录。pyOCD 在 `Flash` 初始化时缓存了 `double_buffer_supported`，适配器同步更新该标志。合法的布局不做修改。这与原 BAT 重新分配双缓冲的做法一致。测试用 pyOCD 真实的 Flash 与烧录器代码加上模拟的目标 RAM 和算法时序，复现了原布局的数据损坏，并验证新布局逐字节正确；仍需真实硬件回归。
 
@@ -94,6 +102,6 @@ OpenOCD 应实现相同后端契约，由适配器管理其进程与 Tcl 通道�
 
 ## 验证与发行边界
 
-自动化测试覆盖真实 Session 选项与精确探针匹配、非法地址与配置区、稀疏 HEX、ELF 物理加载段、固件快照、擦除预览、未覆盖数据保留、查空、读写校验、取消边界、页缓冲布局、进程协议与 `--worker` 入口、Qt 操作流程、拖放、文件更新检测、设置与布局，以及 RTT 环形回绕、短写、跨包解码、重定位、重连、记录和背压，RTT 终端的拼行、过滤、导出、发送队列、日志文件设置与保存开关、完整日志导出和整窗流程。测试不连接真实硬件。
+自动化测试覆盖真实 Session 选项与精确探针匹配、探针驱动注册表（驱动隔离、缺少 J-Link 软件库、重复序列号、占用与目标连接失败的错误码）、新旧发现格式与旧 worker 兼容、非法地址与配置区、稀疏 HEX、ELF 物理加载段、固件快照、擦除预览、未覆盖数据保留、查空、读写校验、取消边界、页缓冲布局、进程协议与 `--worker` 入口、Qt 操作流程、拖放、文件更新检测、设置与布局，以及 RTT 环形回绕、短写、跨包解码、重定位、重连、记录和背压，RTT 终端的拼行、过滤、导出、发送队列、日志文件设置与保存开关、完整日志导出和整窗流程。测试不连接真实硬件。
 
-当前仍需用真实探针验证 nRF54L15 的双缓冲烧录（调整后的缓冲区）、全擦及配置区影响、读写一致性、不同 SWD 时钟、复位线、USB 断开、受保护目标连接失败行为。发行前记录探针型号、DAPLink 固件、芯片修订与依赖版本；版本锁文件是开发环境快照，不代表已经完成硬件认证。
+当前仍需用真实探针验证 nRF54L15 的双缓冲烧录（调整后的缓冲区）、全擦及配置区影响、读写一致性、不同 SWD 时钟、复位线、USB 断开、受保护目标连接失败行为；J-Link 的发现、连接、烧录、RTT、占用报错文本和未装软件库的提示也都还没有实机验证。发行前记录探针型号、DAPLink 固件、芯片修订与依赖版本；版本锁文件是开发环境快照，不代表已经完成硬件认证。
