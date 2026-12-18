@@ -10,6 +10,7 @@ import sys
 import time
 
 from daplink_tools.core.models import ConnectionConfig, OperationContext, ToolError, hex_bytes
+from daplink_tools.core.probes import DEFAULT_PROBE_TYPE, PROBE_TYPES
 from daplink_tools.core.service import OperationService
 from daplink_tools.paths import default_record_dir
 
@@ -17,7 +18,10 @@ from daplink_tools.paths import default_record_dir
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="RTT 后端监视器（不启动 UI）")
     parser.add_argument("--demo", action="store_true", help="使用模拟固件，不访问硬件")
-    parser.add_argument("--list", action="store_true", help="列出 CMSIS-DAP 探针，不连接目标")
+    parser.add_argument("--list", action="store_true", help="列出探针和驱动状态，不连接目标")
+    parser.add_argument(
+        "--probe-type", choices=PROBE_TYPES, default=DEFAULT_PROBE_TYPE, help="探针驱动，默认 cmsisdap"
+    )
     parser.add_argument("--probe", help="真实探针的完整序列号")
     parser.add_argument("--target", default="nrf54l")
     parser.add_argument("--frequency", default=10000000, help="SWD 频率，单位 Hz")
@@ -44,7 +48,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.demo and not args.list and not args.probe:
         parser.error("真实目标必须用 --probe 指定完整序列号；可先执行 --list")
     if args.demo:
-        from daplink_tools.backends.demo import DemoBackend
+        from daplink_tools.backends.demo import DEMO_PROBES, DemoBackend
 
         backend = DemoBackend()
     else:
@@ -66,11 +70,12 @@ def main(argv: list[str] | None = None) -> int:
     context = OperationContext()
     try:
         if args.list:
-            print(json.dumps(backend.discover(), ensure_ascii=False, indent=2))
+            print(json.dumps(service.dispatch("discover", {}, context), ensure_ascii=False, indent=2))
             return 0
         config = ConnectionConfig.from_dict(
             {
-                "probe_id": "DEMO-CMSIS-DAP-001" if args.demo else args.probe,
+                "probe_type": args.probe_type,
+                "probe_id": (args.probe or DEMO_PROBES[args.probe_type][0]) if args.demo else args.probe,
                 "target": args.target,
                 "frequency": args.frequency,
                 "connect_mode": "attach",
@@ -126,7 +131,8 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         return 0
     except (ToolError, OSError, UnicodeError) as exc:
-        print(f"RTT 错误：{exc}", file=sys.stderr)
+        code = getattr(exc, "code", None)
+        print(f"RTT 错误{f'（{code}）' if code else ''}：{exc}", file=sys.stderr)
         return 1
     finally:
         try:

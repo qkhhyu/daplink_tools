@@ -5,16 +5,13 @@ from dataclasses import asdict, dataclass
 from threading import Event
 from typing import Callable
 
+from .errors import Cancelled, ToolError
+from .probes import DEFAULT_BACKEND, DEFAULT_PROBE_TYPE, identity
+
+__all__ = ["Cancelled", "ToolError"]  # Their home is core.errors; imported from here for compatibility.
+
 ADDRESS_LIMIT = 1 << 32
 MAX_TRANSFER = 16 * 1024 * 1024
-
-
-class ToolError(Exception):
-    """A problem that can be explained to the operator."""
-
-
-class Cancelled(ToolError):
-    pass
 
 
 def number(value: str | int, label: str = "数值") -> int:
@@ -56,10 +53,16 @@ class ConnectionConfig:
     connect_mode: str = "attach"
     reset_type: str = "default"
     pack: str = ""
+    # Appended so positional construction keeps its meaning; absent means the original CMSIS-DAP.
+    # probe_id stays the complete serial number the driver reports.
+    backend: str = DEFAULT_BACKEND
+    probe_type: str = DEFAULT_PROBE_TYPE
 
     @classmethod
     def from_dict(cls, data: dict) -> ConnectionConfig:
-        cfg = cls(**{key: data[key] for key in cls.__dataclass_fields__ if key in data})
+        backend, probe_type = identity(data)
+        fields = [key for key in cls.__dataclass_fields__ if key not in {"backend", "probe_type"}]
+        cfg = cls(**{key: data[key] for key in fields if key in data})
         frequency = number(cfg.frequency, "SWD 时钟")
         if not 1_000 <= frequency <= 50_000_000:
             raise ToolError("SWD 时钟须在 1 kHz 到 50 MHz 之间，实际可用值取决于探针")
@@ -73,7 +76,16 @@ class ConnectionConfig:
             raise ToolError("请先刷新并选择探针")
         if not isinstance(cfg.pack, str):
             raise ToolError("CMSIS-Pack 路径无效")
-        return cls(cfg.probe_id, cfg.target.strip(), frequency, cfg.connect_mode, cfg.reset_type, cfg.pack)
+        return cls(
+            cfg.probe_id,
+            cfg.target.strip(),
+            frequency,
+            cfg.connect_mode,
+            cfg.reset_type,
+            cfg.pack,
+            backend,
+            probe_type,
+        )
 
     def to_dict(self) -> dict:
         return asdict(self)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import time
 import traceback
 from tempfile import TemporaryDirectory
@@ -12,9 +13,15 @@ from daplink_tools.core.models import (
     Segment,
     ToolError,
 )
+from daplink_tools.core.probes import BUSY, TARGET_CONNECT_FAILED, details, probe_key, type_name
+
+from .probe_registry import ProbeRegistry
 
 # nRF54L series: pyOCD names both memories "flash"; show what they are.
 NRF54L_REGION_NAMES = {0x00000000: "RRAM", 0x00FFD000: "UICR"}
+# Only an explicit report that another program holds the probe counts as busy; libusb says -6.
+BUSY_TEXT = ("resource busy", "already in use", "in use by another", "used by another")
+LIBUSB_ERROR_BUSY = -6
 
 
 def _align_up(value: int, alignment: int) -> int:
@@ -43,26 +50,62 @@ def _connect_failure(exc: Exception) -> str:
     )
 
 
+def _busy(exc: BaseException | None) -> bool:
+    """Whether the driver said plainly that another program holds the probe. Unknown failures are not."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if (
+            getattr(exc, "errno", None) == errno.EBUSY
+            or getattr(exc, "backend_error_code", None) == LIBUSB_ERROR_BUSY
+        ):
+            return True
+        if any(text in str(exc).lower() for text in BUSY_TEXT):
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
+def _open_failure(exc: Exception, config: ConnectionConfig) -> ToolError:
+    reason = str(exc) or type(exc).__name__
+    info = details(config.probe_type, config.probe_id, reason=reason)
+    if _busy(exc):
+        return ToolError(
+            f"{type_name(config.probe_type)} 探针 {config.probe_id} 正被其它程序占用：{reason}\n"
+            "请关闭正在使用它的调试软件（IDE、J-Link Commander、其它烧录工具）后重试。",
+            code=BUSY,
+            details=info,
+        )
+    return ToolError(_connect_failure(exc), code=TARGET_CONNECT_FAILED, details=info)
+
+
+def _wire_protocols(probe) -> list[str] | None:
+    """SWD / JTAG as the opened probe reports them; None when it cannot say."""
+    try:
+        protocols = probe.supported_wire_protocols
+    except Exception:
+        return None
+    if protocols is None:
+        return None
+    names = [getattr(protocol, "name", str(protocol)).lower() for protocol in protocols]
+    return [name for name in ("swd", "jtag") if name in names]
+
+
 class PyOcdBackend:
     """Owns one pyOCD session. Only the worker's operation thread calls this adapter."""
 
-    def __init__(self):
+    def __init__(self, registry: ProbeRegistry | None = None):
         self.session = None
         self.config: ConnectionConfig | None = None
+        self.registry = registry or ProbeRegistry.default()
         self._project_dir = TemporaryDirectory(prefix="daplink-pyocd-")
 
     @property
     def connected(self) -> bool:
         return self.session is not None
 
-    @staticmethod
-    def discover() -> list[dict]:
-        from pyocd.probe.aggregator import DebugProbeAggregator
-
-        return [
-            {"id": probe.unique_id, "description": probe.description}
-            for probe in DebugProbeAggregator.get_all_connected_probes("cmsisdap:")
-        ]
+    def discover(self) -> dict:
+        return self.registry.discover()
 
     @staticmethod
     def targets() -> list[str]:
@@ -72,20 +115,14 @@ class PyOcdBackend:
 
     def connect(self, config: ConnectionConfig) -> dict:
         from pyocd.core.session import Session
-        from pyocd.probe.aggregator import DebugProbeAggregator
 
         self.disconnect()
-        probes = [
-            probe
-            for probe in DebugProbeAggregator.get_all_connected_probes("cmsisdap:")
-            if probe.unique_id == config.probe_id
-        ]
-        if len(probes) != 1:
-            raise ToolError("所选 CMSIS-DAP 探针已拔出或序列号不唯一，请刷新")
+        probe = self.registry.resolve(config.probe_type, config.probe_id)
         options = {
             "target_override": config.target,
             "frequency": config.frequency,
             "connect_mode": config.connect_mode,
+            "dap_protocol": "swd",  # SWD only for now; a probe that also speaks JTAG changes nothing.
             "auto_unlock": False,
             "resume_on_disconnect": False,
             "no_config": True,
@@ -96,15 +133,20 @@ class PyOcdBackend:
             "cache.read_code_from_elf": False,
             "hide_programming_progress": True,
         }
+        if config.probe_type == "jlink":
+            # pyOCD powers the target from a J-Link by default and the SEGGER library may open dialogs;
+            # this tool does neither. The target name stays pyOCD's, not a SEGGER device name.
+            options["jlink.power"] = False
+            options["jlink.non_interactive"] = True
         if config.pack:
             options["pack"] = [config.pack]
-        session = Session(probes[0], auto_open=False, options=options)
+        session = Session(probe, auto_open=False, options=options)
         try:
             session.open()
         except Exception as exc:
             traceback.print_exc()  # stderr reaches the UI log as diagnostics
             self._close_quietly(session)
-            raise ToolError(_connect_failure(exc)) from exc
+            raise _open_failure(exc, config) from exc
         except BaseException:
             self._close_quietly(session)
             raise
@@ -174,12 +216,18 @@ class PyOcdBackend:
         import pyocd
 
         target = self.target
+        probe = self.session.probe
         return {
             "backend": f"pyOCD {pyocd.__version__}",
+            "backend_id": self.config.backend,
             "target": target.part_number,
-            "probe_id": self.session.probe.unique_id,
-            "probe": self.session.probe.description,
-            "frequency": self.config.frequency,
+            "probe_type": self.config.probe_type,
+            "probe_id": probe.unique_id,
+            "probe_key": probe_key(self.config.probe_type, probe.unique_id),
+            "probe": probe.description,
+            "frequency": self.config.frequency,  # Requested; neither driver reports the clock it set.
+            "actual_frequency": None,
+            "transport_capabilities": _wire_protocols(probe),
             "connect_mode": self.config.connect_mode,
             "reset_type": self.config.reset_type,
             "state": target.get_state().name,

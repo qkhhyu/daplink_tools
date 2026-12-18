@@ -152,6 +152,39 @@ def test_reconnect_keeps_the_exact_probe_and_uses_attach_without_cpu_resume(capt
     assert len(configs) == 1  # Explicit disconnection never reconnects.
 
 
+def test_reconnect_reopens_the_same_jlink_and_waits_while_it_is_gone(monkeypatch):
+    backend = DemoBackend()
+    backend.connect(ConnectionConfig(probe_id="801000001", probe_type="jlink", connect_mode="halt"))
+    events, clock = [], Clock()
+    service = OperationService(backend, events.append)
+    service.rtt.clock = clock
+    try:
+        service.rtt.start({"address": 0x20010000})
+        drive(service, clock, 2)
+        original, present = backend.connect, backend._found
+        configs = []
+
+        def connect(config):
+            configs.append(config)
+            return original(config)
+
+        monkeypatch.setattr(backend, "connect", connect)
+        monkeypatch.setattr(backend, "_found", lambda kind: [] if kind == "jlink" else present(kind))
+        backend.disconnect()  # The J-Link is unplugged; the CMSIS-DAP is still there.
+        drive(service, clock, 25)
+        assert service.rtt.state == "disconnected" and service.rtt.reason == "waiting_for_same_probe"
+        assert len(configs) >= 2 and not backend.connected
+        assert {(c.backend, c.probe_type, c.probe_id, c.connect_mode) for c in configs} == {
+            ("pyocd", "jlink", "801000001", "attach")
+        }
+        monkeypatch.setattr(backend, "_found", present)  # Plugged back in.
+        drive(service, clock, 15)
+        assert service.rtt.state == "running"
+        assert (backend.config.probe_type, backend.config.probe_id) == ("jlink", "801000001")
+    finally:
+        service.rtt.shutdown()
+
+
 def test_transport_fault_emits_connection_loss_then_recovers_the_same_session(capture, monkeypatch):
     service, events, clock = capture
     service.rtt.start({"address": 0x20010000})

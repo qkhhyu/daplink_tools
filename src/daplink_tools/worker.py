@@ -23,7 +23,10 @@ LOG_NOISE = ("not in a secure state",)
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="daplink-tools --worker")
     parser.add_argument("--demo", action="store_true")
+    parser.add_argument("--demo-scenario", default="mixed", help="模拟探针场景，只与 --demo 一起使用")
     args = parser.parse_args(argv)
+    if args.demo_scenario != "mixed" and not args.demo:
+        parser.error("--demo-scenario 只能与 --demo 一起使用")
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
     output = sys.stdout
@@ -39,9 +42,11 @@ def main(argv: list[str] | None = None) -> int:
 
     logging.basicConfig(level=logging.WARNING, handlers=[EventLogHandler()], force=True)
     if args.demo:
-        from .backends.demo import DemoBackend
+        from .backends.demo import SCENARIOS, DemoBackend
 
-        backend = DemoBackend()
+        if args.demo_scenario not in SCENARIOS:
+            parser.error(f"未知的模拟场景：{args.demo_scenario}（可用：{'、'.join(SCENARIOS)}）")
+        backend = DemoBackend(args.demo_scenario)
     else:
         from .backends.pyocd_backend import PyOcdBackend
 
@@ -129,6 +134,9 @@ def main(argv: list[str] | None = None) -> int:
                         "type": type(exc).__name__,
                         "cancelled": isinstance(exc, Cancelled),
                         "connected": backend.connected,
+                        # For programs; the message stays what people read. See docs/probe-api.md.
+                        "code": getattr(exc, "code", None),
+                        "details": getattr(exc, "details", None) or {},
                     }
                 )
             finally:

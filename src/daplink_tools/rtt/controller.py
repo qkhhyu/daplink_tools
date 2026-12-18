@@ -21,7 +21,8 @@ class RttController:
     """Persistent acquisition, driven only by the worker's single hardware thread.
 
     A pause concerns acquisition, not CPU execution. Only explicitly requested target commands
-    may change CPU state. Reconnect always reuses the same complete probe ID and attach mode.
+    may change CPU state. Reconnect always reuses the same complete probe identity (backend, probe
+    type and serial number) in attach mode; a missing probe is waited for, never replaced by another.
     """
 
     def __init__(

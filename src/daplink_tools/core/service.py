@@ -20,6 +20,7 @@ from .models import (
     hex_bytes,
     number,
 )
+from .probes import DEFAULT_BACKEND, PROBE_SCHEMA
 
 
 @dataclass(frozen=True)
@@ -290,7 +291,14 @@ class OperationService:
 
     def _dispatch(self, command: str, params: dict, ctx: OperationContext) -> dict:
         if command == "discover":
-            return {"probes": self.backend.discover(), "targets": self.backend.targets()}
+            found = self.backend.discover()
+            return {
+                "probe_schema": PROBE_SCHEMA,
+                "backend": DEFAULT_BACKEND,
+                "probes": found["probes"],
+                "drivers": found["drivers"],
+                "targets": self.backend.targets(),
+            }
         if command == "inspect":
             return self._image(params).summary()
         if command == "connect":

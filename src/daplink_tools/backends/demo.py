@@ -11,14 +11,45 @@ from daplink_tools.core.models import (
     Segment,
     ToolError,
 )
+from daplink_tools.core.probes import (
+    BUSY,
+    descriptors,
+    details,
+    driver_error,
+    driver_status,
+    pick,
+    probe_key,
+    type_name,
+)
+
+# (serial number, description, vendor) of the simulated probes; all of them reach the same target.
+DEMO_PROBES = {
+    "cmsisdap": ("DEMO-CMSIS-DAP-001", "模拟探针 · 不访问硬件", "模拟设备"),
+    "jlink": ("801000001", "模拟 J-Link · 不访问硬件", "SEGGER（模拟）"),
+}
+SCENARIOS = {
+    "mixed": "CMSIS-DAP 与 J-Link 各一台",
+    "missing_sdk": "J-Link 软件库缺失，CMSIS-DAP 照常可用",
+    "jlink_busy": "J-Link 可以发现，连接时报告被其它程序占用",
+    "duplicate_serial": "两台 CMSIS-DAP 的完整序列号相同",
+    "no_probes": "驱动正常，没有探针",
+}
 
 
 class DemoBackend:
-    """Explicit, deterministic in-memory adapter. Never imports USB or pyOCD."""
+    """Explicit, deterministic in-memory adapter. Never imports USB or pyOCD.
 
-    def __init__(self):
+    The scenario only changes which simulated probes exist and how connecting to them fails. It is chosen
+    explicitly with demo mode and never replaces a real driver that failed.
+    """
+
+    def __init__(self, scenario: str = "mixed"):
+        if scenario not in SCENARIOS:
+            raise ValueError(f"unknown demo scenario: {scenario}")
+        self.scenario = scenario
         self.connected = False
         self.config = None
+        self._probe: tuple[str, str, str] | None = None  # (probe type, serial number, description)
         self.state = "RUNNING"
         self._regions = [
             Region("RRAM", 0, 0x17D000, "flash", erasable=True, blocksize=4096),
@@ -34,16 +65,43 @@ class DemoBackend:
         self._rtt_heartbeat = 0.0
         self._init_rtt()
 
-    def discover(self) -> list[dict]:
-        return [{"id": "DEMO-CMSIS-DAP-001", "description": "模拟探针 · 不访问硬件"}]
+    def _drivers(self) -> list[dict]:
+        if self.scenario == "missing_sdk":
+            jlink = driver_status("jlink", "missing_dependency", "未找到 J-Link 软件库（模拟）")
+        else:
+            jlink = driver_status("jlink")
+        return [driver_status("cmsisdap"), jlink]
+
+    def _found(self, probe_type: str) -> list[tuple[str, str, str]]:
+        if self.scenario == "no_probes" or (probe_type == "jlink" and self.scenario == "missing_sdk"):
+            return []
+        return [DEMO_PROBES[probe_type]] * (
+            2 if (self.scenario, probe_type) == ("duplicate_serial", "cmsisdap") else 1
+        )
+
+    def discover(self) -> dict:
+        probes = []
+        for probe_type in DEMO_PROBES:
+            probes += descriptors(probe_type, self._found(probe_type), transport=["swd"], simulated=True)
+        return {"probes": probes, "drivers": self._drivers()}
 
     def targets(self) -> list[str]:
         return ["nrf54l", "cortex_m"]
 
     def connect(self, config: ConnectionConfig) -> dict:
-        if config.probe_id != "DEMO-CMSIS-DAP-001":
-            raise ToolError("模拟探针不存在")
+        status = next(item for item in self._drivers() if item["probe_type"] == config.probe_type)
+        if status["state"] != "available":
+            raise driver_error(status, config.probe_id)
+        found = [probe for probe in self._found(config.probe_type) if probe[0] == config.probe_id]
+        serial, description, _ = pick(found, config.probe_type, config.probe_id)
+        if self.scenario == "jlink_busy" and config.probe_type == "jlink":
+            raise ToolError(
+                f"{type_name('jlink')} 探针 {serial} 正被其它程序占用（模拟）",
+                code=BUSY,
+                details=details("jlink", serial),
+            )
         self.config, self.connected = config, True
+        self._probe = config.probe_type, serial, description
         if config.connect_mode != "attach":
             self.state = "HALTED"
         return self.info()
@@ -56,11 +114,17 @@ class DemoBackend:
         return isinstance(error, OSError)  # Simulated transfer failures; no pyOCD import.
 
     def info(self) -> dict:
+        probe_type, serial, description = self._probe or ("cmsisdap", *DEMO_PROBES["cmsisdap"][:2])
         return {
             "backend": "DEMO · 不访问硬件",
+            "backend_id": "pyocd",  # Demo mode simulates the pyOCD backend; it is not a backend type.
             "target": "nRF54L15 (模拟)",
-            "probe_id": "DEMO-CMSIS-DAP-001",
-            "probe": "模拟探针 · 不访问硬件",
+            "probe_type": probe_type,
+            "probe_id": serial,
+            "probe_key": probe_key(probe_type, serial),
+            "probe": description,
+            "actual_frequency": None,
+            "transport_capabilities": ["swd"],
             "frequency": self.config.frequency if self.config else 0,
             "connect_mode": self.config.connect_mode if self.config else "",
             "reset_type": self.config.reset_type if self.config else "",
