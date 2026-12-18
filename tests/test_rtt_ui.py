@@ -10,6 +10,7 @@ from PySide6.QtGui import QDragEnterEvent, QDropEvent, QShortcut, QWheelEvent
 
 from daplink_tools.core.models import ToolError
 from daplink_tools.settings import save_profile
+from daplink_tools.ui import theme
 from daplink_tools.ui.main_window import PAGES, MainWindow
 from daplink_tools.ui.rtt_page import (
     FONT_DEFAULT,
@@ -62,6 +63,9 @@ def data_event(channel: int, text: str, stream: str = "s1", raw: bytes | None = 
 @pytest.fixture
 def page(qtbot, qapp):
     QStandardPaths.setTestModeEnabled(True)
+    # The look of the application, whatever an earlier test left: sizes depend on the stylesheet.
+    qapp.setStyle("Fusion")
+    theme.apply(qapp, theme.LIGHT)
     widget = RttPage()
     widget.resize(1400, 800)
     widget.show()
@@ -340,13 +344,19 @@ def test_log_indicator_and_status_follow_the_files(page, tmp_path):
     assert not page.export_full_action.isEnabled()
 
 
-def test_a_long_log_path_does_not_widen_the_settings_panel(page):
-    body = page.settings_area.widget()
-    before = body.minimumSizeHint().width()
-    # Its rows fit beside a vertical scroll bar, so nothing is cut off on the right.
-    assert (
-        before <= page.settings_panel.width() - 2 - page.settings_area.verticalScrollBar().sizeHint().width()
-    )
+def settings_fit(page) -> bool:
+    """No row of the settings panel is cut off: its body is no wider than the visible part."""
+    area = page.settings_area
+    return area.widget().width() <= area.viewport().width()
+
+
+def test_a_long_log_path_does_not_widen_the_settings_panel(qtbot, page):
+    page.resize(1400, 600)  # Short enough for the vertical scroll bar.
+    area = page.settings_area
+    body = area.widget()
+    qtbot.waitUntil(lambda: area.verticalScrollBar().isVisible())
+    before = body.minimumSizeHint().width(), page.settings_panel.width()
+    assert settings_fit(page)  # Its rows fit beside the scroll bar, so nothing is cut off on the right.
     folder = "C:\\" + "\\".join(f"very-long-folder-name-{n}" for n in range(8))
     page.set_snapshot(
         {
@@ -358,9 +368,21 @@ def test_a_long_log_path_does_not_widen_the_settings_panel(page):
             "record_error": f"[WinError 32] 文件被占用: '{folder}\\rtt-20261214-103015-abcdef01.log.part'",
         }
     )
-    assert body.minimumSizeHint().width() == before
+    qtbot.wait(50)
+    assert (body.minimumSizeHint().width(), page.settings_panel.width()) == before and settings_fit(page)
     assert page.record_where.full_text() == folder and page.record_where.toolTip() == folder
     assert page.record_problem.isVisible() and "very-long-folder-name-7" in page.record_problem.text()
+
+
+def test_a_wider_font_widens_the_settings_panel_instead_of_cutting_rows_off(qtbot, page):
+    page.resize(1400, 600)
+    narrowest = page.settings_panel.width()
+    qtbot.waitUntil(lambda: settings_fit(page))
+    page.setStyleSheet("QWidget { font-size: 18px; }")  # Wider glyphs, as in a fallback font.
+    qtbot.waitUntil(lambda: page.settings_panel.width() > narrowest)
+    qtbot.waitUntil(lambda: page.settings_area.verticalScrollBar().isVisible() and settings_fit(page))
+    page.setStyleSheet("")
+    qtbot.waitUntil(lambda: page.settings_panel.width() == narrowest)
 
 
 def test_keep_switch_before_starting_decides_for_the_next_capture(page):
@@ -549,7 +571,8 @@ def test_a_narrow_page_keeps_state_and_actions_in_the_row(qtbot, page, tmp_path)
     assert page.header_level == 0 and page.title.isVisible() and page.counters.isVisible()
     assert page.keep_button.text() == "保存日志" and page.record_button.text() == "记录中 · 12.0 KiB"
     levels = []
-    for width in (1300, 1150, 1000, 900, 760):  # The title goes first, then the counters, then labels.
+    # The title goes first, then the counters, then labels. Where each goes depends on the font.
+    for width in (1400, 1250, 1100, 900, 760):
         page.resize(width, 800)
         qtbot.wait(50)
         levels.append(page.header_level)
@@ -634,7 +657,7 @@ def window(qtbot, qapp, tmp_path):
     widget = MainWindow(demo=True, settings_path=str(tmp_path / "settings.local.json"))
     widget.show()
     qtbot.addWidget(widget)
-    qtbot.waitUntil(lambda: idle(widget) and widget.connection.probe_count() == 1, timeout=15000)
+    qtbot.waitUntil(lambda: idle(widget) and widget.connection.probe_count() == 2, timeout=15000)
     yield widget
     qtbot.waitUntil(lambda: not widget.client.busy and widget._flow is None, timeout=10000)
     widget.close()
@@ -885,7 +908,7 @@ def test_worker_exit_ends_capture_and_capture_can_start_again(qtbot, window):
     assert "后端已停止，采集已结束" in rtt.visible_text()
     assert not rtt.start_button.isEnabled()
     click(qtbot, window.restart_button)
-    qtbot.waitUntil(lambda: idle(window) and window.connection.probe_count() == 1, timeout=15000)
+    qtbot.waitUntil(lambda: idle(window) and window.connection.probe_count() == 2, timeout=15000)
     click(qtbot, rtt.start_button)
     wait_running(qtbot, window)
 

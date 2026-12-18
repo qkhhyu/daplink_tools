@@ -2,6 +2,8 @@ import json
 import subprocess
 import sys
 
+import pytest
+
 
 def test_worker_protocol_survives_bad_input_and_disconnects_cleanly():
     requests = [
@@ -55,3 +57,26 @@ def test_worker_command_targets_the_package_or_the_frozen_executable(monkeypatch
     monkeypatch.setattr(client.sys, "frozen", True, raising=False)
     monkeypatch.setattr(client.sys, "executable", r"C:\Apps\daplink-tools.exe")
     assert client.worker_command(True) == (r"C:\Apps\daplink-tools.exe", ["--worker", "--demo"])
+
+
+def test_a_demo_scenario_goes_to_the_simulated_worker_only(monkeypatch):
+    from daplink_tools.ui import client
+
+    monkeypatch.delattr(client.sys, "frozen", raising=False)
+    assert client.worker_command(True, "missing_sdk")[1][-3:] == ["--demo", "--demo-scenario", "missing_sdk"]
+    assert client.worker_command(False, "missing_sdk")[1] == ["-m", "daplink_tools", "--worker"]
+
+
+@pytest.mark.parametrize(
+    "argv,message",
+    [
+        (["--demo-scenario", "missing_sdk"], "只能与 --demo 一起使用"),
+        (["--demo", "--demo-scenario", "nonsense"], "未知的模拟场景"),
+    ],
+)
+def test_the_window_refuses_a_demo_scenario_it_cannot_use(capsys, argv, message):
+    from daplink_tools.app import run_gui
+
+    with pytest.raises(SystemExit) as raised:
+        run_gui(argv)
+    assert raised.value.code == 2 and message in capsys.readouterr().err

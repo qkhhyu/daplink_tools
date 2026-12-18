@@ -51,6 +51,7 @@ from PySide6.QtWidgets import (
 
 from daplink_tools import __version__
 from daplink_tools.core.models import ToolError
+from daplink_tools.core.probes import type_name
 from daplink_tools.settings import load_profile, save_profile
 
 from . import icons, theme
@@ -69,6 +70,7 @@ from .pages import (
     state_label,
     when,
 )
+from .probe_model import parse_discovery
 from .rtt_page import ELF_SUFFIXES, RttPage, RttPlaceholder, RttWindow, locate_text
 from .widgets import Console, LinkPill, Pill, button, human_size, native_path, range_text, vline
 
@@ -122,6 +124,18 @@ FAILURES = {
     "rtt_send": "RTT 发送失败",
     "rtt_record": "无法更改日志保存",
 }
+# Titles for the error codes of docs/probe-api.md; the message below the title stays the worker's.
+PROBE_FAILURES = {
+    "PROBE_DRIVER_UNAVAILABLE": "探针驱动不可用",
+    "PROBE_NOT_FOUND": "未找到探针",
+    "PROBE_ID_AMBIGUOUS": "无法区分探针",
+    "PROBE_BUSY": "探针被占用",
+    "PROBE_TYPE_UNSUPPORTED": "不支持的探针类型",
+    "BACKEND_UNSUPPORTED": "不支持的后端",
+    "TARGET_CONNECT_FAILED": "无法连接目标",
+}
+# After these the probe list may be out of date; it is refreshed quietly.
+STALE_PROBES = {"PROBE_DRIVER_UNAVAILABLE", "PROBE_NOT_FOUND", "PROBE_ID_AMBIGUOUS"}
 RTT_PILLS = {
     "searching": ("RTT 查找中", "accent"),
     "running": ("RTT 接收中", "success"),
@@ -173,10 +187,17 @@ class PendingSend:
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, demo: bool = False, profile: str | None = None, settings_path: str | None = None):
+    def __init__(
+        self,
+        demo: bool = False,
+        profile: str | None = None,
+        settings_path: str | None = None,
+        demo_scenario: str = "",
+    ):
         super().__init__()
         self.demo = demo
-        self.setWindowTitle(f"DAPLink Tools {__version__}" + (" · 模拟模式" if demo else ""))
+        simulated = f"模拟模式 · {demo_scenario}" if demo_scenario else "模拟模式"
+        self.setWindowTitle(f"DAPLink Tools {__version__}" + (f" · {simulated}" if demo else ""))
         self.setMinimumSize(960, 640)
         self.resize(1180, 780)
         self.setAcceptDrops(True)
@@ -195,7 +216,9 @@ class MainWindow(QMainWindow):
         self._last_flash: dict | None = None
         self._recent: list[str] = []
         self._unseen_errors = 0
-        self._probe_count = -1
+        self._discovery_seen: tuple | None = None  # What the log last said about probes and drivers.
+        self._error: tuple[str, dict] | None = None  # The failing command's error event, for its code.
+        self._quiet_discover = False
         self._console_height = 220
         self._rtt_geometry = QByteArray()  # Where the terminal's own window was last.
         self._applying_theme = False
@@ -212,7 +235,7 @@ class MainWindow(QMainWindow):
         self._theme_mode = mode if mode in {"system", "light", "dark"} else "system"
         self._apply_theme()  # Before building, so widgets start with the right colours.
 
-        self.client = WorkerClient(demo, self)
+        self.client = WorkerClient(demo, self, scenario=demo_scenario if demo else "")
         self.inspector = ImageInspector(self)
         self.watcher = QFileSystemWatcher(self)
         self._inspect_timer = self._timer(300, self._inspect)
@@ -491,6 +514,7 @@ class MainWindow(QMainWindow):
         client.busy_changed.connect(self._busy_changed)
         client.connection_changed.connect(self._connection_changed)
         client.result.connect(self._result)
+        client.error_detail.connect(self._error_detail)
         client.failed.connect(self._failed)
         client.progress.connect(self._progress)
         client.log.connect(self._append_log)
@@ -740,7 +764,8 @@ class MainWindow(QMainWindow):
         elif self.connected:
             state, level = state_label(self._device.get("state", ""))
             text = f"{self._device.get('target', '目标')} · {state}"
-            tip = f"探针 {self._device.get('probe_id', '')}\n{self._device.get('backend', '')}"
+            probe = f"{type_name(self._device.get('probe_type') or 'cmsisdap')} {self._device.get('probe_id', '')}"
+            tip = f"探针 {probe}\n{self._device.get('backend', '')}"
         elif self.rtt.snapshot.get("state") == "disconnected":
             auto = (self.rtt.snapshot.get("config") or {}).get("auto_reconnect")
             level, text = "warning", "连接中断 · RTT 等待重连" if auto else "连接中断"
@@ -751,11 +776,18 @@ class MainWindow(QMainWindow):
             )
         elif missing := self.connection.missing_probe_id():
             level, text = "warning", "指定探针未找到"
-            tip = f"未找到 {missing}。请重新连接它并刷新，或在探针列表中手动选择其它设备。"
+            reason = self.connection.missing_reason()
+            tip = (
+                f"未找到 {missing}。{reason + chr(10) if reason else ''}"
+                "请重新连接它并刷新，或在探针列表中手动选择其它设备。"
+            )
+        elif refused := self.connection.refused():
+            level, text, tip = "warning", "探针不能连接", refused
         elif self.connection.probe_count():
             level, text, tip = "neutral", "未连接", ""
         else:
-            level, text, tip = "warning", "未发现探针", NO_PROBE_HINT
+            notes = self.connection.driver_notes()
+            level, text, tip = "warning", "未发现探针", NO_PROBE_HINT + (f"\n{notes}" if notes else "")
         self.connection.set_state(level, text, self.connected, tip)
         backend = "模拟后端" if self.demo else "pyOCD 后端"
         status = "就绪" if self.client.ready else "启动中" if running else "已停止"
@@ -778,11 +810,13 @@ class MainWindow(QMainWindow):
                 text = f"将向 {self._device.get('target', '目标')} {work}。按 F5 开始。"
             elif self.connection.missing_probe_id():
                 text = "指定探针未连接。请重新连接并刷新，或手动选择其它探针；不会自动切换设备。"
+            elif self.connection.refused():
+                text = "所选探针当前不能连接，原因见状态栏。处理后刷新探针列表，或选择其它探针。"
             elif self.connection.probe_count():
                 config = self.connection.raw_config()
                 text = f"将自动连接 {config['target']}（{frequency_text(config['frequency'])}），{work}。按 F5 开始。"
             else:
-                text = "未发现探针。接好 DAPLink 后按 F5，会先重新查找探针。"
+                text = "未发现探针。接好探针后按 F5，会先重新查找探针。"
         self.program.set_hint(text)
 
     def _update_task_area(self) -> None:
@@ -865,11 +899,10 @@ class MainWindow(QMainWindow):
 
     def _connect_now(self) -> None:
         try:
-            config = self.connection.config()
+            params = self.connection.connect_params()
         except ToolError as exc:
             self._finish("error", "无法连接", str(exc))
             return
-        params = config.to_dict()
         if self._flow is not None and self._flow.attach and params["connect_mode"] != "attach":
             params["connect_mode"] = "attach"
             self._append_log("INFO", "RTT 采集以附加方式连接：不复位、不暂停目标（连接设置不变）")
@@ -1061,34 +1094,45 @@ class MainWindow(QMainWindow):
         self._update_enabled()
 
     def _on_discover(self, data: dict) -> None:
-        probes = data.get("probes", [])
-        self.connection.set_discovery(probes, data.get("targets", []))
-        if len(probes) != self._probe_count:
-            self._probe_count = len(probes)
-            if probes:
-                self._append_log("INFO", f"发现 {len(probes)} 个 CMSIS-DAP 探针")
-            else:
-                self._append_log("WARNING", "未发现 CMSIS-DAP 探针")
+        discovery = parse_discovery(data)
+        self.connection.set_discovery(discovery)
+        found = f"发现 {discovery.summary()}" if discovery.probes else "未发现探针"
+        problems = discovery.problems()
+        seen = (found, tuple(driver.text() for driver in problems), discovery.typed)
+        if seen != self._discovery_seen:  # Say it once, not after every refresh.
+            self._discovery_seen = seen
+            self._append_log("INFO" if discovery.probes else "WARNING", found)
+            for driver in problems:
+                # Without a J-Link the missing SEGGER library is normal; a driver that broke is not.
+                self._append_log("INFO" if driver.state == "missing_dependency" else "WARNING", driver.text())
+            if not discovery.typed:
+                self._append_log("INFO", "当前后端不区分探针类型，只能连接 CMSIS-DAP")
+        hint = NO_PROBE_HINT + "".join(f"\n{driver.text()}" for driver in problems)
+        quiet, self._quiet_discover = self._quiet_discover, False
         flow = self._flow
-        if flow is None:  # The automatic search when the backend starts.
-            self._show_done(f"发现 {len(probes)} 个探针" if probes else "未发现探针")
+        if flow is None:  # The automatic search when the backend starts, or after a failed connection.
+            if not quiet:
+                self._show_done(found)
             return
         if flow.then is not None:
             if flow.cancelled:
                 self._finish("warning", "已取消", "没有执行任何操作。")
-            elif probes:
+            elif discovery.probes:
                 self._connect_now()
             else:
-                self._finish("error", "未发现探针", NO_PROBE_HINT)
-        elif probes:
-            self._finish(done=f"发现 {len(probes)} 个探针")
+                self._finish("error", "未发现探针", hint)
+        elif discovery.probes:
+            self._finish(done=found)
         else:
-            self._finish("warning", "未发现探针", NO_PROBE_HINT)
+            self._finish("warning", "未发现探针", hint)
 
     def _on_connect(self, data: dict) -> None:
         self._set_device(data)
         state, _ = state_label(data.get("state", ""))
-        self._append_log("INFO", f"已连接 {data.get('target', '')} · {data.get('backend', '')} · {state}")
+        probe = f"{type_name(data.get('probe_type') or 'cmsisdap')} {data.get('probe_id', '')}".rstrip()
+        self._append_log(
+            "INFO", f"已连接 {data.get('target', '')} · {probe} · {data.get('backend', '')} · {state}"
+        )
         flow = self._flow
         if flow is None:
             return
@@ -1219,7 +1263,19 @@ class MainWindow(QMainWindow):
         self._append_log("INFO", f"{text}完成，目标{state_label(state)[0]}")
         self._finish(done=f"{text}完成")
 
+    def _error_detail(self, command: str, event: dict) -> None:
+        self._error = command, event  # ``failed`` for the same error follows at once.
+
+    def _refresh_quietly(self) -> None:
+        if self._flow is None and self.client.ready and not self.client.busy:
+            self._quiet_discover = True  # The failure just shown stays the last word in the status bar.
+            self._submit("discover")
+
     def _failed(self, command: str, message: str, cancelled: bool) -> None:
+        detail, self._error = self._error, None
+        code = detail[1].get("code") if detail and detail[0] == command else None
+        if command == "connect" and code in STALE_PROBES:
+            QTimer.singleShot(0, self._refresh_quietly)  # After this failure has finished its flow.
         if command in {"execute", "control"}:
             self._set_state("状态待确认")
         if command == "rtt_record":
@@ -1238,6 +1294,8 @@ class MainWindow(QMainWindow):
             title = "已取消"
         elif command == "execute":
             title = EXECUTE_FAILURES.get((self._plan or {}).get("kind", ""), "执行失败")
+        elif command == "connect" and code in PROBE_FAILURES:
+            title = PROBE_FAILURES[code]
         else:
             title = FAILURES.get(command, "操作失败")
         if self._flow.origin != "rtt" and self.rtt.snapshot.get("reason") == "operation_failed":
@@ -1325,7 +1383,8 @@ class MainWindow(QMainWindow):
             if device:
                 self._set_device(device)
             self._connection_changed(True)
-            self._append_log("INFO", f"RTT 已重新连接同一探针 {device.get('probe_id', '')}".rstrip())
+            probe = f"{type_name(device.get('probe_type') or 'cmsisdap')} {device.get('probe_id', '')}"
+            self._append_log("INFO", f"RTT 已重新连接同一探针 {probe}".rstrip())
         else:
             self._connection_changed(False)
             self._append_log("WARNING", "RTT 采集发现探针连接中断")

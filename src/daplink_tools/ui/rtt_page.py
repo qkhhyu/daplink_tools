@@ -107,6 +107,8 @@ MAX_RECALL = 30
 HEX_SPLIT = HEX_WIDTH * 3 - 1  # Hex digits, then the ASCII column.
 # Below this page width the settings panel would squeeze the terminal, so it folds away.
 NARROW_WIDTH = 1060
+# The settings panel at its narrowest. A font with wider glyphs widens it, see RttPage._fit_settings.
+SETTINGS_WIDTH = 316
 HEADER_LEVELS = 4  # How far the header row gives way when it does not fit, see _set_header_level.
 FONT_MIN, FONT_DEFAULT, FONT_MAX = 9, 13, 24  # Terminal text size in px.
 DETACHED_MARGINS = (16, 12, 16, 14)  # In its own window the page needs less air around it.
@@ -674,6 +676,7 @@ class RttPage(Page):
         self._flush_timer = self._timer(50, self._flush)  # Batches output: no relayout per byte or line.
         self._filter_timer = self._timer(200, self._apply_filter)
         self._pending_timer = self._timer(300, self._show_pending)
+        self._fit_timer = self._timer(0, self._fit_settings)
 
         self._build_header()
         row = QHBoxLayout()
@@ -725,6 +728,40 @@ class RttPage(Page):
             self._narrow = narrow
             self._show_settings(self._settings_wanted and not narrow)
         self._sync_header()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._fit_settings()
+
+    def changeEvent(self, event) -> None:  # noqa: N802
+        super().changeEvent(event)
+        timer = getattr(self, "_fit_timer", None)  # Style events also come while the page is built.
+        if timer is not None and event.type() in (QEvent.Type.StyleChange, QEvent.Type.FontChange):
+            timer.start()  # Once the rows have their new style as well.
+
+    def _fit_settings(self) -> None:
+        """Make the settings panel as wide as its widest row beside the vertical scroll bar.
+
+        Its horizontal scroll bar is off, so a row wider than the panel would be cut off on the right.
+        How wide the rows are depends on the font: what fits in Microsoft YaHei UI does not fit in a
+        fallback font with wider glyphs.
+        """
+        panel, area = self.settings_panel, self.settings_area
+        panel.ensurePolished()
+        frame = panel.contentsMargins()
+        margins = panel.layout().contentsMargins()
+        need = (
+            area.widget().minimumSizeHint().width()
+            + area.verticalScrollBar().sizeHint().width()
+            + 2 * area.frameWidth()
+            + frame.left()
+            + frame.right()
+            + margins.left()
+            + margins.right()
+        )
+        width = max(SETTINGS_WIDTH, need)
+        if panel.minimumWidth() != width or panel.maximumWidth() != width:
+            panel.setFixedWidth(width)
 
     # --- building ------------------------------------------------------------------------------
 
@@ -1010,7 +1047,7 @@ class RttPage(Page):
     def _build_settings(self) -> QFrame:
         panel = QFrame()
         panel.setProperty("card", True)
-        panel.setFixedWidth(316)
+        panel.setFixedWidth(SETTINGS_WIDTH)
         outer = QVBoxLayout(panel)
         outer.setContentsMargins(1, 1, 1, 1)
         area = QScrollArea()

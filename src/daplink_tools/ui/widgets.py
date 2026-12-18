@@ -5,7 +5,16 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPoint, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QTextCharFormat, QTextCursor
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QPainter,
+    QPainterPath,
+    QPalette,
+    QPen,
+    QTextCharFormat,
+    QTextCursor,
+)
 from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
@@ -17,7 +26,10 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
-    QStackedWidget,
+    QStackedLayout,
+    QStyle,
+    QStyleOptionComboBox,
+    QStylePainter,
     QToolTip,
     QVBoxLayout,
     QWidget,
@@ -109,8 +121,42 @@ def button(
     return result
 
 
-def combo(editable: bool = False) -> QComboBox:
-    result = QComboBox()
+class ElidedCombo(QComboBox):
+    """A list whose current text ends in "…" where it does not fit, rather than being cut off."""
+
+    def shown_text(self) -> str:
+        """The current text as drawn: elided to the text field, or the placeholder."""
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        return self._fit(option)
+
+    def _fit(self, option: QStyleOptionComboBox) -> str:
+        if self.currentIndex() < 0 and self.placeholderText():
+            return self.placeholderText()
+        field = self.style().subControlRect(
+            QStyle.ComplexControl.CC_ComboBox, option, QStyle.SubControl.SC_ComboBoxEditField, self
+        )
+        room = field.width() - 4  # The label keeps a pixel or two from each edge.
+        if not option.currentIcon.isNull():
+            room -= option.iconSize.width() + 4
+        return self.fontMetrics().elidedText(option.currentText, Qt.TextElideMode.ElideRight, max(room, 0))
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        # As QComboBox paints itself, with the text elided.
+        painter = QStylePainter(self)
+        painter.setPen(self.palette().color(QPalette.ColorRole.Text))
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, option)
+        if self.currentIndex() < 0 and self.placeholderText():
+            option.palette.setBrush(QPalette.ColorRole.ButtonText, option.palette.placeholderText())
+        option.currentText = self._fit(option)
+        painter.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, option)
+
+
+def combo(editable: bool = False, *, elide: bool = False) -> QComboBox:
+    """A drop-down list. ``elide``: a long current text ends in "…" (not for editable lists)."""
+    result = ElidedCombo() if elide and not editable else QComboBox()
     result.setView(QListView())  # Lets the stylesheet style popup items.
     result.setEditable(editable)
     result.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -159,20 +205,65 @@ def vline() -> QFrame:
     return line
 
 
-class AutoStack(QStackedWidget):
-    """A stack sized by its current page, so a one-line state does not reserve a table's height."""
+class _CurrentPageLayout(QStackedLayout):
+    """Sized by the page on show only.
+
+    QStackedLayout takes the largest page, and for the height at a given width it asks every page,
+    hidden ones too. Next to wrapping text that height wins, so a one-line state stretched to the
+    height of a table on another page.
+    """
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        page = self.currentWidget()
+        return page.sizeHint() if page else QSize(0, 0)
+
+    def minimumSize(self) -> QSize:  # noqa: N802
+        page = self.currentWidget()
+        return page.minimumSizeHint() if page else QSize(0, 0)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        page = self.currentWidget()
+        return page is not None and page.hasHeightForWidth()
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802
+        page = self.currentWidget()
+        return page.heightForWidth(width) if page else -1
+
+
+class AutoStack(QWidget):
+    """Pages on top of each other, sized by the one on show, so a one-line state does not reserve a
+    table's height. Offers the QStackedWidget calls the pages use."""
+
+    currentChanged = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.currentChanged.connect(lambda _: self.updateGeometry())
+        self._pages = _CurrentPageLayout(self)
+        self._pages.setContentsMargins(0, 0, 0, 0)
+        self._pages.currentChanged.connect(self._changed)
 
-    def sizeHint(self):  # noqa: N802
-        page = self.currentWidget()
-        return page.sizeHint() if page else super().sizeHint()
+    def _changed(self, index: int) -> None:
+        self._pages.invalidate()
+        self.updateGeometry()
+        self.currentChanged.emit(index)
 
-    def minimumSizeHint(self):  # noqa: N802
-        page = self.currentWidget()
-        return page.minimumSizeHint() if page else super().minimumSizeHint()
+    def addWidget(self, page: QWidget) -> int:  # noqa: N802
+        return self._pages.addWidget(page)
+
+    def count(self) -> int:
+        return self._pages.count()
+
+    def currentIndex(self) -> int:  # noqa: N802
+        return self._pages.currentIndex()
+
+    def setCurrentIndex(self, index: int) -> None:  # noqa: N802
+        self._pages.setCurrentIndex(index)
+
+    def currentWidget(self) -> QWidget | None:  # noqa: N802
+        return self._pages.currentWidget()
+
+    def widget(self, index: int) -> QWidget | None:
+        return self._pages.widget(index)
 
 
 class _ColumnLayout(QVBoxLayout):

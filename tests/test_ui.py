@@ -6,12 +6,13 @@ import pytest
 from intelhex import IntelHex
 from PySide6.QtCore import QMimeData, QPoint, QStandardPaths, Qt, QUrl
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
-from PySide6.QtWidgets import QFileDialog
+from PySide6.QtWidgets import QFileDialog, QVBoxLayout, QWidget
 
 from daplink_tools.core.models import ToolError
 from daplink_tools.settings import load_profile, save_profile
 from daplink_tools.ui import theme
 from daplink_tools.ui.main_window import MainWindow
+from daplink_tools.ui.widgets import AutoStack, label
 
 
 def idle(window) -> bool:
@@ -25,7 +26,7 @@ def window(qtbot, qapp, tmp_path):
     widget = MainWindow(demo=True, settings_path=str(tmp_path / "settings.local.json"))
     widget.show()
     qtbot.addWidget(widget)
-    qtbot.waitUntil(lambda: idle(widget) and widget.connection.probe_count() == 1, timeout=15000)
+    qtbot.waitUntil(lambda: idle(widget) and widget.connection.probe_count() == 2, timeout=15000)
     yield widget
     qtbot.waitUntil(lambda: not widget.client.busy and widget._flow is None, timeout=10000)
     widget.close()
@@ -341,7 +342,7 @@ def test_worker_crash_clears_connection_and_can_restart(qtbot, window):
     assert window.restart_button.isVisible() and window.restart_button.isEnabled()
     assert window.connection.state.full_text() == "后端已停止"
     click(qtbot, window.restart_button)
-    qtbot.waitUntil(lambda: idle(window) and window.connection.probe_count() == 1, timeout=15000)
+    qtbot.waitUntil(lambda: idle(window) and window.connection.probe_count() == 2, timeout=15000)
     connect(qtbot, window)
     assert window.device.views.currentIndex() == 1
 
@@ -388,7 +389,7 @@ def test_cancel_while_connecting_skips_the_operation(qtbot, window, tmp_path):
 def test_missing_preferred_probe_does_not_fall_back_to_another_probe(window):
     window.connection.apply_config({"probe_id": "EXPECTED-A"})
     assert window.connection.probe.currentIndex() == -1  # Loading a profile must clear a different selection.
-    window.connection.set_discovery([{"id": "OTHER-B", "description": "Other probe"}], [])
+    window.connection.set_discovery({"probes": [{"id": "OTHER-B", "description": "Other probe"}]})
     assert window.connection.probe.currentIndex() == -1
     assert window.connection.raw_config()["probe_id"] == "EXPECTED-A"
     with pytest.raises(ToolError, match="EXPECTED-A"):
@@ -396,11 +397,12 @@ def test_missing_preferred_probe_does_not_fall_back_to_another_probe(window):
     window.connection.probe.setCurrentIndex(0)  # An explicit selection authorizes a different probe.
     assert window.connection.config().probe_id == "OTHER-B"
     window.connection.set_discovery(
-        [
-            {"id": "EXPECTED-A", "description": "Previous probe"},
-            {"id": "OTHER-B", "description": "Other probe"},
-        ],
-        [],
+        {
+            "probes": [
+                {"id": "EXPECTED-A", "description": "Previous probe"},
+                {"id": "OTHER-B", "description": "Other probe"},
+            ]
+        }
     )
     assert window.connection.config().probe_id == "OTHER-B"
 
@@ -412,7 +414,7 @@ def test_auto_flash_stops_when_discovery_cannot_find_the_preferred_probe(
     firmware.write_bytes(b"ABCD")
     choose(qtbot, window, firmware)
     window.connection.apply_config({"probe_id": "EXPECTED-A"})
-    window.connection.set_discovery([], [])
+    window.connection.set_discovery({"probes": []})
     commands = []
     monkeypatch.setattr(
         window.client, "submit", lambda command, params: commands.append((command, params)) or True
@@ -519,3 +521,25 @@ def test_flash_action_stays_on_screen_in_a_small_window_with_the_console_open(qt
     assert button.isVisible()
     assert area.rect().contains(button.mapTo(area, button.rect().center()))
     assert area.rect().contains(button.mapTo(area, QPoint(button.width() - 1, button.height() - 1)))
+
+
+def test_a_stack_is_as_tall_as_the_page_on_show(qtbot):
+    holder = QWidget()
+    layout = QVBoxLayout(holder)
+    stack = AutoStack()
+    layout.addWidget(stack)
+    layout.addStretch(1)
+    stack.addWidget(label("连接后可以查看芯片信息与内存布局。" * 2, wrap=True))  # Wraps: height for width.
+    tall = QWidget()
+    tall_layout = QVBoxLayout(tall)
+    tall_layout.addWidget(label("内存布局", wrap=True))
+    tall_layout.addSpacing(500)  # Hidden, it must not stretch the short page on show.
+    stack.addWidget(tall)
+    qtbot.addWidget(holder)
+    holder.resize(480, 800)
+    holder.show()
+    qtbot.waitUntil(lambda: 0 < stack.height() < 200)
+    stack.setCurrentIndex(1)
+    qtbot.waitUntil(lambda: stack.height() >= 500)
+    stack.setCurrentIndex(0)
+    qtbot.waitUntil(lambda: stack.height() < 200)

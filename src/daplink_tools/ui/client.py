@@ -8,9 +8,14 @@ import uuid
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Signal
 
 
-def worker_command(demo: bool) -> tuple[str, list[str]]:
-    """Start the worker through the app entry point; a frozen build has no ``python -m``."""
+def worker_command(demo: bool, scenario: str = "") -> tuple[str, list[str]]:
+    """Start the worker through the app entry point; a frozen build has no ``python -m``.
+
+    ``scenario`` chooses which simulated probes ``--demo`` offers (backends/demo.py); empty: the default.
+    """
     flags = ["--worker", *(["--demo"] if demo else [])]
+    if demo and scenario:
+        flags += ["--demo-scenario", scenario]
     if getattr(sys, "frozen", False):
         return sys.executable, flags
     return sys.executable, ["-m", "daplink_tools", *flags]
@@ -21,14 +26,17 @@ class WorkerClient(QObject):
     busy_changed = Signal(bool)
     connection_changed = Signal(bool)
     result = Signal(str, dict)
+    # The whole error event (code, details, …) for the command, just before ``failed`` for the same error.
+    error_detail = Signal(str, dict)
     failed = Signal(str, str, bool)
     log = Signal(str, str)
     progress = Signal(str, int)
     rtt_event = Signal(dict)
 
-    def __init__(self, demo: bool = False, parent=None):
+    def __init__(self, demo: bool = False, parent=None, scenario: str = ""):
         super().__init__(parent)
         self.demo = demo
+        self.scenario = scenario
         self.ready = False
         self.busy = False
         self._active: tuple[str, str] | None = None
@@ -52,7 +60,7 @@ class WorkerClient(QObject):
         self._stdout.clear()
         self._scan_offset = 0
         self._stderr_decoder.reset()
-        self.process.start(*worker_command(self.demo))
+        self.process.start(*worker_command(self.demo, self.scenario))
 
     def _write(self, data: dict) -> None:
         self.process.write((json.dumps(data, ensure_ascii=False) + "\n").encode("utf-8"))
@@ -113,6 +121,7 @@ class WorkerClient(QObject):
                 data["elapsed"] = event.get("elapsed", 0)
                 self.result.emit(command, data)
             else:
+                self.error_detail.emit(command, dict(event))
                 self.failed.emit(command, event["message"], event.get("cancelled", False))
 
     def _read_stderr(self) -> None:

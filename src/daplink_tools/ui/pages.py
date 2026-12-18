@@ -40,8 +40,20 @@ from PySide6.QtWidgets import (
 )
 
 from daplink_tools.core.models import ConnectionConfig, ToolError, address_range, hex_bytes, number
+from daplink_tools.core.probes import DEFAULT_BACKEND, DEFAULT_PROBE_TYPE, type_name
 
-from . import icons
+from . import icons, theme
+from .probe_model import (
+    Discovery,
+    Identity,
+    Probe,
+    connect_request,
+    identity_of,
+    identity_text,
+    parse_discovery,
+    refusal,
+    unavailable_reason,
+)
 from .widgets import (
     AutoStack,
     Banner,
@@ -102,7 +114,7 @@ STATES = {
     "SLEEPING": ("睡眠", "accent"),
     "LOCKUP": ("锁死", "danger"),
 }
-NO_PROBE_HINT = "请检查 DAPLink 的 USB 连接；如果探针正被 Keil、IDE 等调试软件占用，先关闭它们。"
+NO_PROBE_HINT = "请检查探针的 USB 连接；如果探针正被 Keil、IDE 等调试软件占用，先关闭它们。"
 
 
 # --- small helpers ----------------------------------------------------------------------------
@@ -255,13 +267,16 @@ class ConnectionBar(QFrame):
         super().__init__(parent)
         self.setObjectName("header")
         self.setFixedHeight(58)
-        self._wanted_probe = ""
+        self._discovery = Discovery()
+        # The probe to use: chosen in the list or loaded from settings. It stays wanted while
+        # discovery does not offer it; no other probe is ever substituted.
+        self._wanted: Identity | None = None
         self._connected = False
         layout = QHBoxLayout(self)
         layout.setContentsMargins(20, 0, 12, 0)
         layout.setSpacing(8)
 
-        self.probe = combo()
+        self.probe = combo(elide=True)  # Type, serial and description; the whole entry is in the tooltip.
         self.probe.setMinimumContentsLength(12)
         self.probe.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.probe.setMaximumWidth(420)
@@ -379,51 +394,123 @@ class ConnectionBar(QFrame):
         (self.disconnect_requested if self._connected else self.connect_requested).emit()
 
     def _probe_selected(self, index: int) -> None:
+        probe = self._discovery.by_key(self.probe.itemData(index)) if index >= 0 else None
+        if probe is not None:
+            self._wanted = probe.identity
+        self._sync_probe_tip()
+
+    def _sync_probe_tip(self) -> None:
+        index = self.probe.currentIndex()
         if index >= 0:
-            self._wanted_probe = self.probe.itemData(index) or ""
-        self.probe.setToolTip(self.probe.itemData(index, Qt.ItemDataRole.ToolTipRole) if index >= 0 else "")
+            tip = self.probe.itemData(index, Qt.ItemDataRole.ToolTipRole) or ""
+        elif missing := self.missing_probe_id():
+            reason = self.missing_reason()
+            tip = f"指定的探针未找到：{missing}" + (f"\n{reason}" if reason else "")
+        else:
+            tip = ""
+        notes = self.driver_notes()
+        self.probe.setToolTip("\n".join(part for part in (tip, notes) if part))
+
+    def selected_probe(self) -> Probe | None:
+        return self._discovery.by_key(self.probe.currentData())
 
     def probe_count(self) -> int:
-        return self.probe.count()
+        return len(self._discovery.probes)
 
     def missing_probe_id(self) -> str:
-        """Keep a remembered selection explicit; never substitute a different physical target."""
-        return (
-            self._wanted_probe if self._wanted_probe and self.probe.findData(self._wanted_probe) < 0 else ""
-        )
+        """The remembered probe, such as "J-Link 801000001", while discovery does not offer it.
 
-    def set_discovery(self, probes: list[dict], targets: list[str]) -> None:
+        A remembered selection stays explicit; no different physical probe is ever substituted.
+        """
+        if self._wanted is None or self._discovery.find(self._wanted) is not None:
+            return ""
+        return identity_text(self._wanted)
+
+    def missing_reason(self) -> str:
+        """Why the remembered probe cannot be offered, when it is more than "not plugged in"."""
+        return unavailable_reason(self._wanted, self._discovery) if self.missing_probe_id() else ""
+
+    def driver_notes(self) -> str:
+        """Drivers that do not work, one per line; a missing J-Link library is normal without one."""
+        return "\n".join(driver.text() for driver in self._discovery.problems())
+
+    def refused(self) -> str:
+        """Why no probe can be connected although some were found: the selected one, or every one, is
+        refused by discovery (such as two probes of one type with one serial number). Empty otherwise.
+        """
+        probe = self.selected_probe()
+        if probe is not None:
+            return "" if probe.connectable else refusal(probe)
+        probes = self._discovery.probes
+        if self.missing_probe_id() or any(probe.connectable for probe in probes):
+            return ""
+        return "\n".join(refusal(probe) for probe in probes)
+
+    def _placeholder(self) -> str:
+        """What the empty probe list says: nothing selected, and why."""
+        if self.missing_probe_id():
+            return "指定探针未连接"
+        if self._discovery.probes:  # Found, but each one is refused, such as two with one serial number.
+            return "没有可连接的探针"
+        return "未发现探针"
+
+    def set_discovery(self, data) -> None:
+        """Typed discovery, or the older CMSIS-DAP list (see probe_model)."""
+        discovery = data if isinstance(data, Discovery) else parse_discovery(data)
+        self._discovery = discovery
         self.probe.blockSignals(True)
         self.probe.clear()
-        for probe in probes:
-            description = probe.get("description") or "CMSIS-DAP"
-            self.probe.addItem(f"{description} · {short_id(probe['id'])}", probe["id"])
-            self.probe.setItemData(
-                self.probe.count() - 1, f"{description}\nID：{probe['id']}", Qt.ItemDataRole.ToolTipRole
-            )
-        index = self.probe.findData(self._wanted_probe)
-        # A first-time user can start with the first probe. A remembered or manually
-        # selected probe must remain missing until that probe returns or the user chooses another.
-        self.probe.setCurrentIndex(index if index >= 0 else 0 if probes and not self._wanted_probe else -1)
+        model = self.probe.model()
+        for probe in discovery.probes:
+            text = f"{probe.type_name} · {short_id(probe.serial)} · {probe.description}"
+            tip = [probe.description, f"类型：{probe.type_name}", f"序列号：{probe.serial}"]
+            if probe.vendor:
+                tip.insert(1, f"厂商：{probe.vendor}")
+            if probe.simulated:
+                tip.append("模拟探针，不访问硬件")
+            if not probe.connectable:
+                text += " · 不能连接"
+                tip.append(probe.message or "当前不能连接")
+            self.probe.addItem(text, probe.key)
+            self.probe.setItemData(self.probe.count() - 1, "\n".join(tip), Qt.ItemDataRole.ToolTipRole)
+            if not probe.connectable:
+                model.item(self.probe.count() - 1).setEnabled(False)
+        problems = discovery.problems()
+        if problems and discovery.probes:
+            self.probe.insertSeparator(self.probe.count())
+        for driver in problems:  # Shown where the operator looks for the probe; never selectable.
+            self.probe.addItem(icons.icon("alert", theme.current().warning), driver.text(), None)
+            self.probe.setItemData(self.probe.count() - 1, driver.text(), Qt.ItemDataRole.ToolTipRole)
+            model.item(self.probe.count() - 1).setEnabled(False)
+        current = discovery.find(self._wanted)
+        if current is None and self._wanted is None:
+            # A first-time user starts with the first probe that can connect. A remembered or chosen
+            # probe stays missing until it returns or the operator chooses another.
+            current = next((probe for probe in discovery.probes if probe.connectable), None)
+        self.probe.setCurrentIndex(self.probe.findData(current.key) if current else -1)
         self.probe.blockSignals(False)
-        current = self.probe.currentIndex()
-        if current >= 0 and not self._wanted_probe:
-            self._wanted_probe = self.probe.currentData()
-        self.probe.setPlaceholderText("指定探针未连接" if self.missing_probe_id() else "未发现探针")
-        self.probe.setToolTip(
-            self.probe.itemData(current, Qt.ItemDataRole.ToolTipRole) if current >= 0 else ""
-        )
-        if targets:
+        if current is not None and self._wanted is None:
+            self._wanted = current.identity
+        self.probe.setPlaceholderText(self._placeholder())
+        self._sync_probe_tip()
+        if discovery.targets:
             text = self.target.currentText()
             self.target.blockSignals(True)
             self.target.clear()
-            self.target.addItems(targets)
+            self.target.addItems(list(discovery.targets))
             self.target.setCurrentText(text)
             self.target.blockSignals(False)
 
     def raw_config(self) -> dict:
+        """As typed, for settings and project profiles: the probe as its separate identity fields."""
+        probe = self.selected_probe()
+        backend, probe_type, probe_id = (
+            probe.identity if probe else self._wanted or (DEFAULT_BACKEND, DEFAULT_PROBE_TYPE, "")
+        )
         return {
-            "probe_id": self.probe.currentData() or self._wanted_probe,
+            "backend": backend,
+            "probe_type": probe_type,
+            "probe_id": probe_id,
             "target": self.target.currentText().strip(),
             "frequency": self.frequency.currentData(),
             "connect_mode": self.mode.currentData(),
@@ -431,15 +518,24 @@ class ConnectionBar(QFrame):
             "pack": self.pack.text().strip(),
         }
 
-    def config(self) -> ConnectionConfig:
+    def connect_params(self) -> dict:
+        """The connect request for the selected probe, in the form the running worker understands."""
         if missing := self.missing_probe_id():
+            reason = self.missing_reason()
             raise ToolError(
-                f"未找到指定的 CMSIS-DAP 探针：{missing}。已停止自动连接，未执行烧录、写入或擦除。"
+                f"未找到指定的探针：{missing}。{reason + chr(10) if reason else ''}"
+                "已停止自动连接，未执行烧录、写入或擦除。"
                 "请重新连接该探针并刷新，或在探针列表中手动选择其它设备。"
             )
-        data = self.raw_config()
-        data["probe_id"] = self.probe.currentData() or ""
-        return ConnectionConfig.from_dict(data)
+        probe = self.selected_probe()
+        if probe is None:
+            raise ToolError(self.refused() or "请先刷新并选择探针")
+        request = connect_request(probe, self.raw_config(), self._discovery)
+        ConnectionConfig.from_dict(request)  # The same checks the worker makes, before anything runs.
+        return request
+
+    def config(self) -> ConnectionConfig:
+        return ConnectionConfig.from_dict(self.connect_params())
 
     def apply_config(self, data: dict) -> None:
         self.target.setCurrentText(str(data.get("target") or "nrf54l"))
@@ -460,12 +556,13 @@ class ConnectionBar(QFrame):
             if index >= 0:
                 box.setCurrentIndex(index)
         self.pack.setText(str(data.get("pack") or ""))
-        wanted = str(data.get("probe_id") or "")
+        wanted = identity_of(data)  # Saved before probe types existed: a CMSIS-DAP.
         if wanted:
-            self._wanted_probe = wanted
-            index = self.probe.findData(wanted)
-            self.probe.setCurrentIndex(index)
-            self.probe.setPlaceholderText("指定探针未连接" if index < 0 else "未发现探针")
+            self._wanted = wanted
+            probe = self._discovery.find(wanted)
+            self.probe.setCurrentIndex(self.probe.findData(probe.key) if probe else -1)
+            self.probe.setPlaceholderText(self._placeholder())
+            self._sync_probe_tip()
 
     def set_inputs_enabled(self, enabled: bool) -> None:
         for widget in self._inputs:
@@ -1310,7 +1407,7 @@ class DevicePage(Page):
         ("probe", "探针"),
         ("probe_id", "探针 ID"),
         ("backend", "后端"),
-        ("frequency", "SWD 时钟"),
+        ("frequency", "SWD 时钟（请求值）"),
         ("connect_mode", "连接模式"),
         ("reset_type", "复位方式"),
     )
@@ -1426,16 +1523,35 @@ class DevicePage(Page):
         self.views.setCurrentIndex(1)
         self.name.setText(info.get("target", ""))
         self.set_state(info.get("state", ""))
+        probe_type = info.get("probe_type") or DEFAULT_PROBE_TYPE  # Workers without types: CMSIS-DAP.
+        requested, actual = info.get("frequency"), info.get("actual_frequency")
+        known = isinstance(actual, int) and not isinstance(actual, bool) and actual > 0
+        clock = frequency_text(requested) if requested else "—"
+        if known and actual != requested:
+            clock += f" · 实际 {frequency_text(actual)}"
         values = {
-            "probe": info.get("probe") or "—",
+            "probe": f"{type_name(probe_type)} · {info.get('probe') or '—'}",
             "probe_id": info.get("probe_id") or "—",
             "backend": info.get("backend") or "—",
-            "frequency": frequency_text(info["frequency"]) if info.get("frequency") else "—",
+            "frequency": clock,
             "connect_mode": option_text(CONNECT_MODES, info.get("connect_mode")),
             "reset_type": option_text(RESET_TYPES, info.get("reset_type")),
         }
         for key, value in values.items():
             self.fields[key].setText(value)
+        transport = info.get("transport_capabilities")
+        self.fields["probe"].setToolTip(
+            f"探针支持：{'、'.join(item.upper() for item in transport) or '未知'}；本工具使用 SWD"
+            if isinstance(transport, list)
+            else ""
+        )
+        self.fields["frequency"].setToolTip(
+            "实际时钟与请求值相同"
+            if known and actual == requested
+            else ""
+            if known
+            else "探针没有报告实际使用的时钟，这里是连接时请求的值"
+        )
         kinds = {"flash": "Flash", "ram": "RAM"}
         rows = [
             [
@@ -1494,7 +1610,13 @@ class PlanDialog(QDialog):
         titles.addWidget(label(self.TITLES[kind], "heading"))
         probe = device.get("probe_id", "")
         titles.addWidget(
-            label(f"{device.get('target', '')} · 探针 {short_id(probe)}" if probe else "", "muted")
+            label(
+                f"{device.get('target', '')} · {type_name(device.get('probe_type') or DEFAULT_PROBE_TYPE)} "
+                f"{short_id(probe)}"
+                if probe
+                else "",
+                "muted",
+            )
         )
         head.addLayout(titles, 1)
         layout.addLayout(head)

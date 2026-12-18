@@ -11,6 +11,7 @@ desktop; ``--native`` renders through the real window system instead.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import time
@@ -23,7 +24,12 @@ def main() -> int:
     parser.add_argument("--width", type=int, default=1180)
     parser.add_argument("--height", type=int, default=780)
     parser.add_argument("--theme", choices=["light", "dark", "both"], default="both")
-    parser.add_argument("--only", choices=["all", "rtt"], default="all", help="capture only the RTT page")
+    parser.add_argument(
+        "--only",
+        choices=["all", "rtt", "probes"],
+        default="all",
+        help="capture only the RTT page, or only the probe list in the simulated probe scenarios",
+    )
     parser.add_argument("--native", action="store_true", help="render through the window system")
     args = parser.parse_args()
     if not args.native:
@@ -35,6 +41,7 @@ def main() -> int:
 
     from intelhex import IntelHex
     from PySide6.QtCore import QEventLoop, QStandardPaths
+    from PySide6.QtGui import QPainter
     from PySide6.QtWidgets import QApplication
 
     from daplink_tools.ui.main_window import MainWindow
@@ -178,10 +185,78 @@ def main() -> int:
             rtt.settings_area.ensureWidgetVisible(rtt.record_status)
             save("26-rtt-logs-stopped")
 
+        def probe_states() -> None:
+            """The probe list and connection failures, each simulated scenario in a window of its own."""
+
+            def scenario(name: str, connection: dict | None = None) -> MainWindow:
+                path = output / f"settings-{mode}-{name}.json"
+                path.unlink(missing_ok=True)
+                if connection:
+                    path.write_text(json.dumps({"version": 1, "connection": connection}), encoding="utf-8")
+                other = MainWindow(demo=True, settings_path=str(path), demo_scenario=name)
+                other._set_theme(mode)
+                other.resize(args.width, args.height)
+                other.show()
+                wait(lambda: other._discovery_seen is not None and settled(other))
+                return other
+
+            def settled(other) -> bool:
+                return other.client.ready and not other.client.busy and other._flow is None
+
+            def shoot(other, name: str, popup: bool = False) -> None:
+                """The window; with ``popup`` the open probe list drawn where it opens."""
+                pump()
+                shot = other.grab()
+                if popup:
+                    box = other.connection.probe
+                    box.showPopup()
+                    pump(0.3)
+                    container = box.view().window()
+                    painter = QPainter(shot)
+                    painter.drawPixmap(other.mapFromGlobal(container.geometry().topLeft()), container.grab())
+                    painter.end()
+                    box.hidePopup()
+                if not shot.save(str(output / f"{mode}-{name}.png")):
+                    errors.append(f"could not save {name}")
+
+            def connect_jlink(other) -> None:
+                box = other.connection.probe
+                box.setCurrentIndex(box.findData("jlink:801000001"))
+                other._navigate(3)
+                other._connect_clicked()
+                wait(lambda: settled(other) and (other.connected or not other.device.banner.isHidden()))
+
+            def close(other) -> None:
+                wait(lambda: settled(other))
+                other.close()
+                pump(0.3)
+
+            mixed = scenario("mixed")
+            shoot(mixed, "30-probes-list", popup=True)
+            connect_jlink(mixed)
+            shoot(mixed, "31-device-jlink")
+            close(mixed)
+            missing = scenario("missing_sdk", {"probe_type": "jlink", "probe_id": "801000001"})
+            shoot(missing, "32-probes-missing-sdk", popup=True)
+            close(missing)
+            duplicate = scenario(
+                "duplicate_serial", {"probe_type": "cmsisdap", "probe_id": "DEMO-CMSIS-DAP-001"}
+            )
+            shoot(duplicate, "33-probes-duplicate", popup=True)
+            close(duplicate)
+            busy = scenario("jlink_busy")
+            connect_jlink(busy)
+            shoot(busy, "34-probe-busy")
+            close(busy)
+            window._set_theme(mode)
+
         try:
-            wait(lambda: idle() and window.connection.probe_count() == 1)
+            wait(lambda: idle() and window.connection.probe_count() == 2)
             if args.only == "rtt":
                 rtt_states()
+                continue
+            if args.only == "probes":
+                probe_states()
                 continue
             window._recent = [str(path) for path in others]
             window.program.set_recent(window._recent)
@@ -264,6 +339,7 @@ def main() -> int:
             save("13-minimum-size")
             window.resize(args.width, args.height)
             rtt_states()
+            probe_states()
         except TimeoutError as exc:
             errors.append(f"{mode}: {exc}")
         finally:

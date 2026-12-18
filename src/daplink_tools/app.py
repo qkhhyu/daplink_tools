@@ -23,8 +23,20 @@ def main(argv: list[str] | None = None) -> int:
 def run_gui(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="daplink-tools", description="DAPLink 桌面烧录与内存工具")
     parser.add_argument("--demo", action="store_true", help="使用内存模拟探针，不访问硬件")
+    parser.add_argument(
+        "--demo-scenario",
+        default="",
+        help="模拟哪些探针（mixed、missing_sdk、jlink_busy、duplicate_serial、no_probes），只与 --demo 一起使用",
+    )
     parser.add_argument("--profile", help="加载 JSON 项目配置，不自动连接或执行操作")
     args = parser.parse_args(argv)
+    if args.demo_scenario:
+        from .backends.demo import SCENARIOS
+
+        if not args.demo:
+            parser.error("--demo-scenario 只能与 --demo 一起使用")
+        if args.demo_scenario not in SCENARIOS:
+            parser.error(f"未知的模拟场景：{args.demo_scenario}，可选 {', '.join(SCENARIOS)}")
 
     from PySide6.QtWidgets import QApplication
 
@@ -34,6 +46,6 @@ def run_gui(argv: list[str]) -> int:
     app.setOrganizationName("DAPLinkTools")
     app.setApplicationName("DAPLinkTools-Demo" if args.demo else "DAPLinkTools")
     app.setStyle("Fusion")
-    window = MainWindow(demo=args.demo, profile=args.profile)
+    window = MainWindow(demo=args.demo, profile=args.profile, demo_scenario=args.demo_scenario)
     window.show()
     return app.exec()
