@@ -6,6 +6,7 @@ import traceback
 from tempfile import TemporaryDirectory
 
 from daplink_tools.core.models import (
+    STORAGE_CAPABILITIES,
     ConnectionConfig,
     EraseUnit,
     OperationContext,
@@ -241,6 +242,7 @@ class PyOcdBackend:
                 "erase_all",
                 "control",
                 "rtt",
+                *STORAGE_CAPABILITIES,
             ],
         }
 

@@ -4,6 +4,7 @@ import struct
 import time
 
 from daplink_tools.core.models import (
+    STORAGE_CAPABILITIES,
     ConnectionConfig,
     EraseUnit,
     OperationContext,
@@ -27,6 +28,9 @@ DEMO_PROBES = {
     "cmsisdap": ("DEMO-CMSIS-DAP-001", "模拟探针 · 不访问硬件", "模拟设备"),
     "jlink": ("801000001", "模拟 J-Link · 不访问硬件", "SEGGER（模拟）"),
 }
+# A settings record on the last RRAM page, so backups and comparisons have something to show.
+DEMO_SETTINGS_ADDRESS = 0x0017C000
+DEMO_SETTINGS = b"SETTINGS\x01\x00\x34\x00" + b"node=demo-01;channel=17;interval=1000;".ljust(52, b"\x00")
 SCENARIOS = {
     "mixed": "CMSIS-DAP 与 J-Link 各一台",
     "missing_sdk": "J-Link 软件库缺失，CMSIS-DAP 照常可用",
@@ -61,6 +65,7 @@ class DemoBackend:
             0x00FFD000: bytearray(b"\xff" * 0x1000),
             0x20000000: bytearray(0x40000),
         }
+        self._memory[0][DEMO_SETTINGS_ADDRESS : DEMO_SETTINGS_ADDRESS + len(DEMO_SETTINGS)] = DEMO_SETTINGS
         self._rtt_boot = 0
         self._rtt_heartbeat = 0.0
         self._init_rtt()
@@ -139,6 +144,7 @@ class DemoBackend:
                 "erase_all",
                 "control",
                 "rtt",
+                *STORAGE_CAPABILITIES,
             ],
         }
 

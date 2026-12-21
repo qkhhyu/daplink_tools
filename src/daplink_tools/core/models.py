@@ -12,6 +12,9 @@ __all__ = ["Cancelled", "ToolError"]  # Their home is core.errors; imported from
 
 ADDRESS_LIMIT = 1 << 32
 MAX_TRANSFER = 16 * 1024 * 1024
+# Built by OperationService on read and program, so every backend that offers those offers these too
+# (docs/storage-api.md). Backends list them in info(), which RTT reconnection also reports.
+STORAGE_CAPABILITIES = ("backup", "restore", "compare", "multi_image")
 
 
 def number(value: str | int, label: str = "数值") -> int:

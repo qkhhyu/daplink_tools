@@ -21,6 +21,10 @@ LOG_NOISE = ("not in a secure state",)
 
 
 def main(argv: list[str] | None = None) -> int:
+    # The window decodes stderr as UTF-8 (ui/client.py), whatever the console code page is; argparse
+    # errors and tracebacks carry Chinese text, so set it before anything can be written.
+    if sys.stderr is not None and hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
     parser = argparse.ArgumentParser(prog="daplink-tools --worker")
     parser.add_argument("--demo", action="store_true")
     parser.add_argument("--demo-scenario", default="mixed", help="模拟探针场景，只与 --demo 一起使用")

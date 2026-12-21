@@ -1,0 +1,674 @@
+{
+  "version": 1,
+  "status": "implemented",
+  "description": "F2 存储与固件接口样例，契约见 docs/storage-api.md。read_ranges、backup、backup_bin、restore 与 compare 中的数据、哈希、Base64 和 HEX 文本互相一致，可作测试夹具；multi_image 的哈希是占位值。地址、路径和探针为虚构。已在模拟后端和桌面界面实现，尚未实机验证。",
+  "capabilities": [
+    "program",
+    "verify",
+    "read",
+    "write",
+    "erase_range",
+    "erase_all",
+    "control",
+    "rtt",
+    "backup",
+    "restore",
+    "compare",
+    "multi_image"
+  ],
+  "read_ranges": {
+    "request": {
+      "ranges": [
+        {
+          "address": "0x0017C000",
+          "length": 32
+        },
+        {
+          "address": "0x00FFD000",
+          "length": 16
+        }
+      ],
+      "halt": true
+    },
+    "result": {
+      "ranges": [
+        {
+          "address": 1556480,
+          "length": 32,
+          "regions": [
+            "RRAM"
+          ],
+          "sha256": "5cb6786e6426727b2de8ab1e5029920545c21a2ed70d5f6e7ee21d3ce4e9df78",
+          "data": "Wk1TAQIAEAAQERITFBUWF/////////////////////8="
+        },
+        {
+          "address": 16764928,
+          "length": 16,
+          "regions": [
+            "UICR"
+          ],
+          "sha256": "ccaba7b6346a45600892f3772546f1daa76029041698b53cffcb0750be82f3bb",
+          "data": "/////wAAAAD//////////w=="
+        }
+      ],
+      "size": 48,
+      "state_before": "RUNNING",
+      "halted": true,
+      "state_after": "RUNNING"
+    },
+    "overlap_error": {
+      "event": "error",
+      "id": "4",
+      "command": "read_ranges",
+      "message": "读取范围在 0x0017C010 重叠",
+      "type": "ToolError",
+      "cancelled": false,
+      "connected": true,
+      "code": "RANGE_OVERLAP",
+      "details": {
+        "address": 1556496
+      }
+    }
+  },
+  "backup": {
+    "files": {
+      "nrf54l-RRAM+UICR-20261218-153012.hex": ":020000040017E3\r\n:10C000005A4D530102001000101112131415161787\r\n:10C01000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF30\r\n:0200000400FFFB\r\n:10D00000FFFFFFFF00000000FFFFFFFFFFFFFFFF2C\r\n:00000001FF\r\n",
+      "nrf54l-RRAM+UICR-20261218-153012.backup.json": {
+        "format": "memory-backup",
+        "version": 1,
+        "created": "2026-12-18T15:30:12+08:00",
+        "tool": {
+          "name": "daplink-tools",
+          "version": "0.1.0"
+        },
+        "note": "设置分区，改写前备份",
+        "data": {
+          "file": "nrf54l-RRAM+UICR-20261218-153012.hex",
+          "format": "ihex",
+          "size": 182,
+          "sha256": "116f682f28fe0f60e884ed053f4e4df218619f4bdd5940bd9330e81b2000a61a"
+        },
+        "target": {
+          "id": "nrf54l",
+          "name": "nRF54L15"
+        },
+        "probe": {
+          "backend": "pyocd",
+          "probe_type": "cmsisdap",
+          "probe_id": "DEMO-CMSIS-DAP-001"
+        },
+        "read": {
+          "state_before": "RUNNING",
+          "halted": true,
+          "frequency": 10000000
+        },
+        "ranges": [
+          {
+            "address": "0x0017C000",
+            "length": 32,
+            "region": "RRAM",
+            "config": false,
+            "sha256": "5cb6786e6426727b2de8ab1e5029920545c21a2ed70d5f6e7ee21d3ce4e9df78"
+          },
+          {
+            "address": "0x00FFD000",
+            "length": 16,
+            "region": "UICR",
+            "config": true,
+            "sha256": "ccaba7b6346a45600892f3772546f1daa76029041698b53cffcb0750be82f3bb"
+          }
+        ],
+        "total_bytes": 48
+      }
+    },
+    "metadata_sha256": "63a2e2a159f537b6b3305c9a77b35c8b3f03cf2f07c1a81cdd43852de859e848",
+    "modified_error": {
+      "event": "error",
+      "id": "7",
+      "command": "prepare",
+      "message": "备份 nrf54l-RRAM+UICR-20261218-153012 的数据文件与描述记录的 SHA256 不符，文件可能在备份后被修改",
+      "type": "ToolError",
+      "cancelled": false,
+      "connected": true,
+      "code": "BACKUP_MODIFIED",
+      "details": {
+        "path": "E:/backups/nrf54l-RRAM+UICR-20261218-153012.backup.json"
+      }
+    }
+  },
+  "backup_bin": {
+    "description": "同一次读取保存为 BIN：每段一个原始文件，多段时文件名以 -0x<起始地址> 结尾；.bin 的内容在这里用 Base64 表示。描述文件只有 data 与 HEX 版本不同。",
+    "files": {
+      "nrf54l-RRAM+UICR-20261218-153012-0x0017C000.bin": "Wk1TAQIAEAAQERITFBUWF/////////////////////8=",
+      "nrf54l-RRAM+UICR-20261218-153012-0x00FFD000.bin": "/////wAAAAD//////////w==",
+      "nrf54l-RRAM+UICR-20261218-153012.backup.json": {
+        "format": "memory-backup",
+        "version": 1,
+        "created": "2026-12-18T15:30:12+08:00",
+        "tool": {
+          "name": "daplink-tools",
+          "version": "0.1.0"
+        },
+        "note": "设置分区，改写前备份",
+        "data": {
+          "format": "bin",
+          "files": [
+            {
+              "file": "nrf54l-RRAM+UICR-20261218-153012-0x0017C000.bin",
+              "size": 32,
+              "sha256": "5cb6786e6426727b2de8ab1e5029920545c21a2ed70d5f6e7ee21d3ce4e9df78"
+            },
+            {
+              "file": "nrf54l-RRAM+UICR-20261218-153012-0x00FFD000.bin",
+              "size": 16,
+              "sha256": "ccaba7b6346a45600892f3772546f1daa76029041698b53cffcb0750be82f3bb"
+            }
+          ]
+        },
+        "target": {
+          "id": "nrf54l",
+          "name": "nRF54L15"
+        },
+        "probe": {
+          "backend": "pyocd",
+          "probe_type": "cmsisdap",
+          "probe_id": "DEMO-CMSIS-DAP-001"
+        },
+        "read": {
+          "state_before": "RUNNING",
+          "halted": true,
+          "frequency": 10000000
+        },
+        "ranges": [
+          {
+            "address": "0x0017C000",
+            "length": 32,
+            "region": "RRAM",
+            "config": false,
+            "sha256": "5cb6786e6426727b2de8ab1e5029920545c21a2ed70d5f6e7ee21d3ce4e9df78"
+          },
+          {
+            "address": "0x00FFD000",
+            "length": 16,
+            "region": "UICR",
+            "config": true,
+            "sha256": "ccaba7b6346a45600892f3772546f1daa76029041698b53cffcb0750be82f3bb"
+          }
+        ],
+        "total_bytes": 48
+      }
+    },
+    "metadata_sha256": "f85498fece1fb8de726d3126aa3ffa866fa7c4821592fd960e4093e57eb7999a"
+  },
+  "restore": {
+    "request": {
+      "kind": "restore",
+      "path": "E:/backups/nrf54l-RRAM+UICR-20261218-153012.backup.json",
+      "ranges": [
+        0
+      ],
+      "preserve": true,
+      "reset_before": false,
+      "run_after": false
+    },
+    "plan": {
+      "token": "5f0c9a2e7b1d4c3a8e6f0b2d4a6c8e10",
+      "kind": "restore",
+      "name": "nrf54l-RRAM+UICR-20261218-153012",
+      "format": "ihex",
+      "sha256": "116f682f28fe0f60e884ed053f4e4df218619f4bdd5940bd9330e81b2000a61a",
+      "metadata_sha256": "63a2e2a159f537b6b3305c9a77b35c8b3f03cf2f07c1a81cdd43852de859e848",
+      "backup": {
+        "created": "2026-12-18T15:30:12+08:00",
+        "target": {
+          "id": "nrf54l",
+          "name": "nRF54L15"
+        },
+        "probe": {
+          "backend": "pyocd",
+          "probe_type": "cmsisdap",
+          "probe_id": "DEMO-CMSIS-DAP-001"
+        },
+        "note": "设置分区，改写前备份",
+        "read": {
+          "state_before": "RUNNING",
+          "halted": true,
+          "frequency": 10000000
+        }
+      },
+      "size": 32,
+      "segments": [
+        {
+          "index": 0,
+          "address": 1556480,
+          "length": 32,
+          "region": "RRAM",
+          "config": false,
+          "sha256": "5cb6786e6426727b2de8ab1e5029920545c21a2ed70d5f6e7ee21d3ce4e9df78"
+        }
+      ],
+      "skipped": [
+        {
+          "index": 1,
+          "address": 16764928,
+          "length": 16,
+          "region": "UICR",
+          "config": true,
+          "reason": "not_selected"
+        }
+      ],
+      "memory_kind": "flash",
+      "preserve": true,
+      "erase_ranges": [
+        {
+          "address": 1556480,
+          "length": 4096
+        }
+      ],
+      "erase_bytes": 4096,
+      "run_after": false,
+      "reset_before": false,
+      "warnings": []
+    },
+    "target_mismatch_warning": {
+      "code": "TARGET_MISMATCH",
+      "message": "备份来自目标 nrf54l，当前连接的是 cortex_m"
+    },
+    "result": {
+      "message": "恢复完成，逐字节读回校验通过",
+      "verified": true,
+      "state": "HALTED"
+    },
+    "config_region_error": {
+      "event": "error",
+      "id": "8",
+      "command": "prepare",
+      "message": "0x00FFD000 位于不可擦除的配置区 UICR（0x00FFD000–0x00FFDFFF），本工具不写入配置区。如果镜像带有该段，请在构建时去掉，或改用 flash_daplink.bat 烧录。",
+      "type": "ToolError",
+      "cancelled": false,
+      "connected": true,
+      "code": null,
+      "details": {}
+    }
+  },
+  "multi_image": {
+    "request": {
+      "kind": "program",
+      "images": [
+        {
+          "path": "E:/build/mcuboot.hex"
+        },
+        {
+          "path": "E:/build/app.signed.bin",
+          "base_address": "0x0000C000"
+        }
+      ],
+      "preserve": true,
+      "reset_before": true,
+      "run_after": true
+    },
+    "plan": {
+      "token": "c2a8e4f6b0d24e6a8c0e2f4a6b8d0c1e",
+      "kind": "program",
+      "name": "mcuboot.hex 等 2 个镜像",
+      "sha256": null,
+      "size": 282624,
+      "images": [
+        {
+          "name": "mcuboot.hex",
+          "path": "E:/build/mcuboot.hex",
+          "format": "hex",
+          "sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "size": 45056,
+          "segments": [
+            {
+              "address": 0,
+              "length": 45056
+            }
+          ]
+        },
+        {
+          "name": "app.signed.bin",
+          "path": "E:/build/app.signed.bin",
+          "format": "bin",
+          "base_address": 49152,
+          "sha256": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+          "size": 237568,
+          "segments": [
+            {
+              "address": 49152,
+              "length": 237568
+            }
+          ]
+        }
+      ],
+      "segments": [
+        {
+          "address": 0,
+          "length": 45056,
+          "image": 0
+        },
+        {
+          "address": 49152,
+          "length": 237568,
+          "image": 1
+        }
+      ],
+      "memory_kind": "flash",
+      "preserve": true,
+      "erase_ranges": [
+        {
+          "address": 0,
+          "length": 45056
+        },
+        {
+          "address": 49152,
+          "length": 237568
+        }
+      ],
+      "erase_bytes": 282624,
+      "run_after": true,
+      "reset_before": true
+    },
+    "inspect_result": {
+      "images": [
+        {
+          "name": "mcuboot.hex",
+          "path": "E:/build/mcuboot.hex",
+          "format": "hex",
+          "sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "size": 49408,
+          "segments": [
+            {
+              "address": 0,
+              "length": 49408
+            }
+          ]
+        },
+        {
+          "name": "app.signed.bin",
+          "path": "E:/build/app.signed.bin",
+          "format": "bin",
+          "base_address": 49152,
+          "sha256": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+          "size": 237568,
+          "segments": [
+            {
+              "address": 49152,
+              "length": 237568
+            }
+          ]
+        }
+      ],
+      "size": 286976,
+      "segments": [
+        {
+          "address": 0,
+          "length": 49408,
+          "image": 0
+        },
+        {
+          "address": 49152,
+          "length": 237568,
+          "image": 1
+        }
+      ],
+      "overlaps": [
+        {
+          "address": 49152,
+          "length": 256,
+          "images": [
+            0,
+            1
+          ],
+          "identical": false
+        }
+      ]
+    },
+    "overlap_error": {
+      "event": "error",
+      "id": "12",
+      "command": "prepare",
+      "message": "镜像 mcuboot.hex 与 app.signed.bin 在 0x0000C000–0x0000C0FF 重叠（256 字节）",
+      "type": "ToolError",
+      "cancelled": false,
+      "connected": true,
+      "code": "IMAGE_OVERLAP",
+      "details": {
+        "overlaps": [
+          {
+            "address": 49152,
+            "length": 256,
+            "images": [
+              0,
+              1
+            ],
+            "identical": false
+          }
+        ]
+      }
+    }
+  },
+  "verify_mismatch_error": {
+    "event": "error",
+    "id": "15",
+    "command": "verify",
+    "message": "校验失败：0x0000C005 读回 0xFA，期望 0x05",
+    "type": "ToolError",
+    "cancelled": false,
+    "connected": true,
+    "code": "VERIFY_MISMATCH",
+    "details": {
+      "address": 49157,
+      "expected": 5,
+      "actual": 250
+    }
+  },
+  "compare": {
+    "inputs": {
+      "app-v1.bin": {
+        "base_address": "0x0000C000",
+        "hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f"
+      },
+      "app-v2.bin": {
+        "base_address": "0x0000C000",
+        "hex": "0001020304fa090708090a0b0c0d0e0f10111213aa15161718191a1b1c1d1e1f2021222324252627000000002c2d2e2f303132333435363738393a3b3c3d3e3fffffffffffffffffffffffffffffffff"
+      }
+    },
+    "summary": {
+      "left": {
+        "kind": "file",
+        "name": "app-v1.bin",
+        "path": "E:/build/v1/app-v1.bin",
+        "format": "bin",
+        "base_address": 49152,
+        "sha256": "fdeab9acf3710362bd2658cdc9a29e8f9c757fcf9811603a8c447cd1d9151108",
+        "size": 64,
+        "segments": [
+          {
+            "address": 49152,
+            "length": 64
+          }
+        ]
+      },
+      "right": {
+        "kind": "file",
+        "name": "app-v2.bin",
+        "path": "E:/build/v2/app-v2.bin",
+        "format": "bin",
+        "base_address": 49152,
+        "sha256": "3ace05faa42c074de175e8d44d5183cb18292ec2c71c6d0fef6040c7a538503f",
+        "size": 80,
+        "segments": [
+          {
+            "address": 49152,
+            "length": 80
+          }
+        ]
+      },
+      "compared_at": "2026-12-18T15:40:02+08:00",
+      "merge_gap": 16,
+      "overlap": [
+        {
+          "address": 49152,
+          "length": 64
+        }
+      ],
+      "overlap_bytes": 64,
+      "only_left": [],
+      "only_left_bytes": 0,
+      "only_right": [
+        {
+          "address": 49216,
+          "length": 16
+        }
+      ],
+      "only_right_bytes": 16,
+      "diff_bytes": 7,
+      "run_count": 2,
+      "runs_truncated": false,
+      "first_difference": 49157,
+      "equal": false
+    },
+    "runs": [
+      {
+        "index": 0,
+        "address": 49157,
+        "length": 16,
+        "diff_bytes": 3
+      },
+      {
+        "index": 1,
+        "address": 49192,
+        "length": 4,
+        "diff_bytes": 4
+      }
+    ],
+    "runs_merge_gap_0": [
+      {
+        "index": 0,
+        "address": 49157,
+        "length": 2,
+        "diff_bytes": 2
+      },
+      {
+        "index": 1,
+        "address": 49172,
+        "length": 1,
+        "diff_bytes": 1
+      },
+      {
+        "index": 2,
+        "address": 49192,
+        "length": 4,
+        "diff_bytes": 4
+      }
+    ],
+    "windows": [
+      {
+        "address": 49152,
+        "left": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "right": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          250,
+          9,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ]
+      },
+      {
+        "address": 49208,
+        "left": [
+          56,
+          57,
+          58,
+          59,
+          60,
+          61,
+          62,
+          63,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ],
+        "right": [
+          56,
+          57,
+          58,
+          59,
+          60,
+          61,
+          62,
+          63,
+          255,
+          255,
+          255,
+          255,
+          255,
+          255,
+          255,
+          255
+        ]
+      }
+    ],
+    "report": "# 内存比对报告\n# 生成时间\t2026-12-18T15:40:02+08:00\n# A\t文件\tapp-v1.bin\tBIN 基地址 0x0000C000\tSHA256 fdeab9acf3710362bd2658cdc9a29e8f9c757fcf9811603a8c447cd1d9151108\tE:/build/v1/app-v1.bin\n# B\t文件\tapp-v2.bin\tBIN 基地址 0x0000C000\tSHA256 3ace05faa42c074de175e8d44d5183cb18292ec2c71c6d0fef6040c7a538503f\tE:/build/v2/app-v2.bin\n# 比对范围\t0x0000C000–0x0000C03F\t64 字节\n# 仅 A\t无\n# 仅 B\t0x0000C040–0x0000C04F\t16 字节\n# 结果\t不同 7 字节，2 个差异区（合并间隔 16 字节）\n序号\t起始地址\t结束地址\t长度\t不同字节\tA 前 16 字节\tB 前 16 字节\n1\t0x0000C005\t0x0000C014\t16\t3\t05 06 07 08 09 0A 0B 0C 0D 0E 0F 10 11 12 13 14\tFA 09 07 08 09 0A 0B 0C 0D 0E 0F 10 11 12 13 AA\n2\t0x0000C028\t0x0000C02B\t4\t4\t28 29 2A 2B\t00 00 00 00\n",
+    "chip_source": {
+      "kind": "chip",
+      "name": "nRF54L15",
+      "target": {
+        "id": "nrf54l",
+        "name": "nRF54L15"
+      },
+      "probe": {
+        "backend": "pyocd",
+        "probe_type": "cmsisdap",
+        "probe_id": "DEMO-CMSIS-DAP-001"
+      },
+      "read_at": "2026-12-18T15:39:58+08:00",
+      "state_before": "RUNNING",
+      "halted": false,
+      "sha256": null,
+      "size": 64,
+      "segments": [
+        {
+          "address": 49152,
+          "length": 64,
+          "sha256": "fdeab9acf3710362bd2658cdc9a29e8f9c757fcf9811603a8c447cd1d9151108"
+        }
+      ]
+    }
+  }
+}
