@@ -8,13 +8,16 @@
 | --- | --- |
 | `app.py` | 唯一入口：默认启动窗口；`--worker` 启动硬件工作进程，该路径不导入 Qt；`--demo --demo-scenario` 选择模拟探针场景 |
 | `ui/main_window.py` | 窗口、操作流程编排（自动查找 / 连接 → 操作）、确认、状态、设置与项目配置；RTT 命令、事件分发和发送队列 |
-| `ui/pages.py` | 连接栏、烧录、内存、擦除、设备页面与确认对话框；只产生操作请求 |
+| `ui/pages.py` | 连接栏、烧录（单文件卡与多镜像列表）、内存、擦除、设备页面与确认对话框；只产生操作请求 |
+| `ui/backup_page.py` | 备份页：新建备份的区域与范围、备份列表与完整性、所选备份的分段勾选；只产生请求，文件工作由窗口交给后台线程 |
+| `ui/compare_page.py` | 比对页：A/B 两侧来源、结果摘要、按需分页的差异区表、左右十六进制对照与跳转 |
+| `ui/tasks.py` | 单线程后台任务队列：备份写出、列表、完整性检查、比对和报告；回调在界面线程按提交顺序执行 |
 | `ui/probe_model.py` | 无 Qt 的探针发现模型：新旧发现格式转换、驱动状态文案、身份与选择保留、按 worker 能力组装连接请求 |
 | `ui/rtt_page.py` | RTT 终端页：会话状态、通道标签、终端视图、发送栏、采集设置、日志文件状态与保存开关；只产生请求，不直接访问 worker |
 | `ui/rtt_transcript.py` | 无 Qt 的 RTT 显示模型：按通道拼行、ANSI 颜色与日志级别、显示历史上限、过滤和当前视图导出格式 |
 | `ui/rtt_export.py` | 无 Qt 的完整日志导出：按顺序合并一次采集的文本日志分卷，没有文本日志时经 `rtt/textlog.py` 由 JSONL 生成；页面在后台线程调用 |
 | `ui/widgets.py` | 横幅、标记、分段切换、弹窗、居中列布局、内存位置条、虚拟 HEX 表格、日志面板 |
-| `ui/inspector.py` | 在后台线程解析固件文件，供烧录页预览；不访问探针 |
+| `ui/inspector.py` | 在后台线程解析固件文件（单个或多镜像，多镜像报告重叠），供烧录页预览；不访问探针 |
 | `ui/icons.py` / `ui/theme.py` | 按主题着色的矢量图标；浅色 / 深色主题、QSS 与调色板 |
 | `ui/client.py` | 以 `--worker` 启动工作进程、QProcess 生命周期、UTF-8 JSON 行收发、单任务约束、取消；`error_detail` 在 `failed` 之前转发完整错误事件（code、details） |
 | `worker.py` | 协议入口、串行任务与 RTT 轮询调度、日志事件（过滤已知无害的 pyOCD 警告）、异常分类与清理；错误事件带 `code` 和 `details` |
@@ -22,8 +25,11 @@
 | `core/models.py` | 配置（连接身份 backend / probe_type / probe_id）、区域、数据段、擦除单元、参数校验、取消上下文 |
 | `core/errors.py` | `ToolError`（可带错误码和 details）与 `Cancelled` |
 | `core/probes.py` | 无 Qt、无 USB 的探针身份：类型与后端常量、发现描述和驱动状态、精确匹配与错误码、旧配置规范化 |
-| `core/images.py` | HEX / BIN / ELF 解析、不可变镜像、SHA256、地址重叠检查 |
-| `core/service.py` | 操作准备、一次性令牌、按内存图校验、读写与查空流程 |
+| `core/images.py` | HEX / BIN / ELF 解析、不可变镜像、SHA256、地址重叠检查；多镜像集合与镜像间重叠（`IMAGE_OVERLAP`） |
+| `core/hexfile.py` | 逐行 Intel HEX 解析（检查每行校验和）与备份格式的 HEX 写出，不为每个字节建字典项 |
+| `core/backup.py` | 备份格式 v1（数据为 HEX，或每段一个 BIN）：范围规划、写出与自检、目录列表、完整性检查（`BACKUP_INVALID` / `BACKUP_MODIFIED`） |
+| `core/compare.py` | 文件、备份、芯片快照三种来源；分块比对、差异区合并与分页、对照窗口、文本报告 |
+| `core/service.py` | 操作准备、一次性令牌、按内存图校验、读写与查空流程；`read_ranges` 与 restore 计划 |
 | `rtt/config.py` / `rtt/memory.py` | RTT 参数和 ELF 符号、控制块校验、增量扫描、环形缓冲读写 |
 | `rtt/controller.py` / `rtt/recording.py` | 长期采集状态机、通道解码、原探针重连、文本/JSONL 分卷与保留生命周期 |
 | `rtt/textlog.py` | 无 Qt 的日志拼行、ANSI 处理、提示文案和文件行格式；完整日志导出已复用，终端显示仍用 `ui/rtt_transcript.py`，尚未迁移 |
@@ -33,7 +39,7 @@
 | `backends/pyocd_backend.py` | 经注册表发现和选择探针、Session（J-Link 不供电、不弹窗）、Flash 算法与目标控制；占用与目标连接失败分别给出错误码 |
 | `backends/demo.py` | 内存模拟探针，支持相同工作流；场景模拟混合类型、缺少 J-Link 软件库、占用、重复序列号和无探针 |
 | `settings.py` | JSON 项目预设读写 |
-| `paths.py` | 工具根目录与默认 RTT 日志位置，源码和打包运行均不依赖启动工作目录 |
+| `paths.py` | 工具根目录与默认 RTT 日志、备份位置，源码和打包运行均不依赖启动工作目录 |
 | `scripts/preview_ui.py` | 使用模拟后端生成实际桌面界面截图 |
 
 ## 通信和任务生命周期
@@ -52,7 +58,7 @@ UI 表单 → WorkerClient → QProcess stdin JSON行
 
 每个请求具有唯一任务 ID。工作进程启动先返回 `ready`，请求结果为 `result` 或 `error`；stdout 只传协议，库的其它输出进入 stderr。Qt 使用事件驱动读取两个管道，并以增量方式处理 UTF-8，硬件等待不会阻塞 UI 主线程。
 
-目前命令为 `discover`、`inspect`、`connect`、`disconnect`、`info`、`read`、`verify`、`prepare`、`execute`、`discard`、`control`，以及 `rtt_start`、`rtt_stop`、`rtt_pause`、`rtt_resume`、`rtt_status`、`rtt_send`、`rtt_record`。`cancel` 由输入线程处理，不排在正在执行的长任务之后；`shutdown` 在空闲时停止采集、关闭 Session 后退出。
+目前命令为 `discover`、`inspect`、`connect`、`disconnect`、`info`、`read`、`read_ranges`、`verify`、`prepare`、`execute`、`discard`、`control`，以及 `rtt_start`、`rtt_stop`、`rtt_pause`、`rtt_resume`、`rtt_status`、`rtt_send`、`rtt_record`。`cancel` 由输入线程处理，不排在正在执行的长任务之后；`shutdown` 在空闲时停止采集、关闭 Session 后退出。
 
 客户端任一时刻只允许一个有限任务。RTT 启动请求返回后持续在 worker 空闲时轮询，不占用客户端 busy；无任务 ID 的 `rtt_*` 事件通过 `WorkerClient.rtt_event` 分发。stdout 由独立输出线程写入，最多暂存 256 个 RTT 数据事件，消费者过慢时汇总显示缺口，不丢命令结果；本地记录先于事件交付。启动只枚举探针，加载设置或项目配置都不会连接目标。工作进程保有连接，修改探针、芯片、时钟、Pack 或复位设置需要断开后重新连接。
 
@@ -75,6 +81,14 @@ Flash 编程只使用 sector 策略，不允许 `auto` 隐式选择全擦。`kee
 界面区分校验结果与运行状态：仅在返回 `RUNNING` 时显示“已复位运行”，`SLEEPING` 单独说明处于睡眠；要求运行却返回暂停、复位中、锁死或未知状态时显示警告。复位通信失败时保留后端诊断，顶部目标状态标为待确认。
 
 按范围擦除先根据目标算法计算完整擦除单元，跨未映射区、非 Flash 区或不可擦除区时拒绝操作；执行时每个 Flash 区域只加载并初始化一次算法，而不是每个扇区一次。镜像或写入地址落在不可擦除的配置区（如 nRF54L15 的 UICR）时，错误信息直接说明“本工具不写入配置区”。全片擦除只调用已声明为可擦除 Flash 区的算法；芯片算法仍可能对额外配置区产生影响，因此预览明确说明边界。擦除后对列出的 Flash 范围读回查空，首版期望擦除值为 0xFF。
+
+## 备份、比对与多镜像
+
+字段和格式见 [存储与固件接口](storage-api.md)。worker 只做必须访问目标的事：`read_ranges` 按段读取（可选读取时暂停、读完恢复），恢复是 `prepare {kind: "restore"}` → 确认 → `execute`，与按地址写入共用擦写和逐字节读回。备份文件的写出与检查、目录列表和全部比对都在界面进程的后台线程（`ui/tasks.py`）完成，worker 不保存比对状态。这样文件之间的比对在后端忙碌或重启时也能进行，也不会让 RTT 轮询停顿。
+
+备份流程：界面按内存图把勾选的区域和范围拆成各属一个 Flash 区域的段（`plan_ranges`），提交 `read_ranges`；结果交给后台线程写出 HEX 或 BIN 和描述文件，写出后重新加载核对，失败时删除写出的文件。恢复时 worker 在 prepare 阶段完整检查备份，计划带上所选段、跳过的配置区和目标不一致的 `warnings`，执行只使用这一次读到的字节。芯片比对先在后台加载另一侧，再按其地址段读取芯片，最后在后台比对；只有读取芯片这一步占用 worker，可以取消。
+
+多镜像：界面预览用 `inspect_images` 报告镜像间的重叠，不拒绝，便于标红；prepare 和 verify 用严格模式，有重叠就以 `IMAGE_OVERLAP` 拒绝。各镜像的数据段按地址合并成一次烧录，共用的擦除块只擦一次。校验失败统一带 `VERIFY_MISMATCH` 和第一个不同字节的地址，界面据此找出对应的镜像或备份，提供“查看差异”。
 
 ## pyOCD 适配与取消边界
 
@@ -102,6 +116,6 @@ OpenOCD 应实现相同后端契约，由适配器管理其进程与 Tcl 通道�
 
 ## 验证与发行边界
 
-自动化测试覆盖真实 Session 选项与精确探针匹配、探针驱动注册表（驱动隔离、缺少 J-Link 软件库、重复序列号、占用与目标连接失败的错误码）、新旧发现格式与旧 worker 兼容、非法地址与配置区、稀疏 HEX、ELF 物理加载段、固件快照、擦除预览、未覆盖数据保留、查空、读写校验、取消边界、页缓冲布局、进程协议与 `--worker` 入口、Qt 操作流程、拖放、文件更新检测、设置与布局，以及 RTT 环形回绕、短写、跨包解码、重定位、重连、记录和背压，RTT 终端的拼行、过滤、导出、发送队列、日志文件设置与保存开关、完整日志导出和整窗流程。测试不连接真实硬件。
+自动化测试覆盖真实 Session 选项与精确探针匹配、探针驱动注册表（驱动隔离、缺少 J-Link 软件库、重复序列号、占用与目标连接失败的错误码）、新旧发现格式与旧 worker 兼容、非法地址与配置区、稀疏 HEX、ELF 物理加载段、固件快照、擦除预览、未覆盖数据保留、查空、读写校验、取消边界、页缓冲布局、进程协议与 `--worker` 入口、Qt 操作流程、拖放、文件更新检测、设置与布局，以及 RTT 环形回绕、短写、跨包解码、重定位、重连、记录和背压，RTT 终端的拼行、过滤、导出、发送队列、日志文件设置与保存开关、完整日志导出和整窗流程；以及 HEX 解析与写出、备份写出与完整性检查、`read_ranges`、恢复计划与读回校验、比对算法与报告、多镜像重叠与烧录，备份、比对和多镜像的整窗流程。测试不连接真实硬件。
 
-当前仍需用真实探针验证 nRF54L15 的双缓冲烧录（调整后的缓冲区）、全擦及配置区影响、读写一致性、不同 SWD 时钟、复位线、USB 断开、受保护目标连接失败行为；J-Link 的发现、连接、烧录、RTT、占用报错文本和未装软件库的提示也都还没有实机验证。发行前记录探针型号、DAPLink 固件、芯片修订与依赖版本；版本锁文件是开发环境快照，不代表已经完成硬件认证。
+当前仍需用真实探针验证 nRF54L15 的双缓冲烧录（调整后的缓冲区）、全擦及配置区影响、读写一致性、不同 SWD 时钟、复位线、USB 断开、受保护目标连接失败行为；J-Link 的发现、连接、烧录、RTT、占用报错文本和未装软件库的提示也都还没有实机验证。备份、恢复、芯片比对和多镜像烧录同样只在模拟后端上验证，见 [开发计划](development-plan.md#f2-完成清单)。发行前记录探针型号、DAPLink 固件、芯片修订与依赖版本；版本锁文件是开发环境快照，不代表已经完成硬件认证。
