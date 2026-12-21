@@ -214,12 +214,16 @@ class _CurrentPageLayout(QStackedLayout):
     """
 
     def sizeHint(self) -> QSize:  # noqa: N802
+        # As a layout item would: a page with a fixed height (a short table) asks for that height.
         page = self.currentWidget()
-        return page.sizeHint() if page else QSize(0, 0)
+        if page is None:
+            return QSize(0, 0)
+        hint = page.sizeHint().expandedTo(page.minimumSizeHint())
+        return hint.boundedTo(page.maximumSize()).expandedTo(page.minimumSize())
 
     def minimumSize(self) -> QSize:  # noqa: N802
         page = self.currentWidget()
-        return page.minimumSizeHint() if page else QSize(0, 0)
+        return page.minimumSizeHint().expandedTo(page.minimumSize()) if page else QSize(0, 0)
 
     def hasHeightForWidth(self) -> bool:  # noqa: N802
         page = self.currentWidget()
@@ -401,6 +405,10 @@ class Banner(QFrame):
         text.addWidget(self.title)
         text.addWidget(self.body)
         layout.addLayout(text, 1)
+        self._action = None
+        self.action_button = button(callback=lambda: self._action and self._action())
+        self.action_button.hide()
+        layout.addWidget(self.action_button, 0, Qt.AlignmentFlag.AlignVCenter)
         self.close_button = button(callback=self.clear, icon_name="x", variant="ghost", tooltip="关闭提示")
         self.close_button.setVisible(closable)
         layout.addWidget(self.close_button, 0, Qt.AlignmentFlag.AlignTop)
@@ -410,13 +418,17 @@ class Banner(QFrame):
     def level(self) -> str:
         return self.property("level")
 
-    def show_message(self, level: str, title: str, body: str = "") -> None:
+    def show_message(self, level: str, title: str, body: str = "", action=None) -> None:
+        """``action``: ``(text, callback)`` for a button beside the message, such as opening the details."""
         set_prop(self, "level", level)
         set_prop(self.title, "level", level)
         icons.rebind(self.icon, self.ICONS[level], self.ROLES[level])
         self.title.setText(title)
         self.body.setText(body)
         self.body.setVisible(bool(body))
+        self._action = action[1] if action else None
+        self.action_button.setText(action[0] if action else "")
+        self.action_button.setVisible(bool(action))
         self.show()
 
     def text(self) -> str:
@@ -514,6 +526,14 @@ class FileDropEdit(QLineEdit):
 # --- memory visualisation ---------------------------------------------------------------------
 
 
+# Several images on one map: distinct hues that read on both themes; overlaps use the danger colour.
+IMAGE_COLORS = ("#2563EB", "#0D9488", "#9333EA", "#D97706", "#DB2777", "#0891B2", "#65A30D", "#7C3AED")
+
+
+def image_color(index: int) -> str:
+    return IMAGE_COLORS[index % len(IMAGE_COLORS)]
+
+
 class MemoryMapBar(QWidget):
     """Shows where an image lands inside each memory region it touches."""
 
@@ -524,9 +544,17 @@ class MemoryMapBar(QWidget):
         super().__init__(parent)
         self.setMouseTracking(True)
         self._rows: list[dict] = []
+        self._names: list[str] = []
+        self._overlaps: list[dict] = []
         self.setFixedHeight(0)
 
-    def set_layout(self, segments: list[dict], regions: list[dict]) -> None:
+    def set_layout(
+        self, segments: list[dict], regions: list[dict], names: list[str] = (), overlaps: list[dict] = ()
+    ) -> None:
+        """``names``: the images, when there are several; ``segments[*]["image"]`` picks the colour.
+        ``overlaps``: ranges claimed by two images, drawn in red."""
+        self._names = list(names)
+        self._overlaps = list(overlaps)
         rows: dict = {}
         for segment in segments:
             start, end = segment["address"], segment["address"] + segment["length"]
@@ -549,7 +577,7 @@ class MemoryMapBar(QWidget):
                         "exact": True,
                     },
                 )
-            row["spans"].append((start, end))
+            row["spans"].append((start, end, segment.get("image", 0)))
         for row in rows.values():
             if not row["exact"]:  # Without a memory map, frame the image itself on 4 KiB bounds.
                 row["start"] = row["start"] // 4096 * 4096
@@ -577,7 +605,7 @@ class MemoryMapBar(QWidget):
         mono = mono_font(11)
         for index, row in enumerate(self._rows):
             rect = self._bar_rect(index)
-            used = sum(end - start for start, end in row["spans"])
+            used = sum(end - start for start, end, _ in row["spans"])
             total = row["end"] - row["start"]
             painter.setFont(small)
             painter.setPen(QColor(current.text))
@@ -604,12 +632,20 @@ class MemoryMapBar(QWidget):
             clip.addRoundedRect(rect, 4, 4)
             painter.setClipPath(clip)
             painter.fillRect(rect, QColor(current.surface_alt))
-            for start, end in row["spans"]:
+            several = len(self._names) > 1
+            for start, end, image in row["spans"]:
                 left = self._x(row, start, rect)
                 right = max(left + 2.0, self._x(row, end, rect))
-                painter.fillRect(
-                    QRectF(left, rect.top(), right - left, rect.height()), QColor(current.accent)
-                )
+                color = image_color(image) if several else current.accent
+                painter.fillRect(QRectF(left, rect.top(), right - left, rect.height()), QColor(color))
+            for overlap in self._overlaps:
+                start, end = overlap["address"], overlap["address"] + overlap["length"]
+                if start < row["end"] and end > row["start"]:
+                    left = self._x(row, max(start, row["start"]), rect)
+                    right = max(left + 3.0, self._x(row, min(end, row["end"]), rect))
+                    painter.fillRect(
+                        QRectF(left, rect.top(), right - left, rect.height()), QColor(current.danger)
+                    )
             painter.setClipping(False)
             painter.setPen(QPen(QColor(current.border_strong), 1))
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -625,15 +661,30 @@ class MemoryMapBar(QWidget):
             address = row["start"] + (position.x() - rect.left()) / max(1.0, rect.width()) * (
                 row["end"] - row["start"]
             )
-            for start, end in row["spans"]:
-                if start - 0.01 * (row["end"] - row["start"]) <= address <= end:
+            slack = 0.01 * (row["end"] - row["start"])
+            for overlap in self._overlaps:
+                start, end = overlap["address"], overlap["address"] + overlap["length"]
+                if start - slack <= address <= end:
+                    names = " 与 ".join(self._name(index) for index in overlap["images"])
                     QToolTip.showText(
                         event.globalPosition().toPoint(),
-                        f"{range_text(start, end - start)}\n{end - start:,} 字节",
+                        f"重叠：{names}\n{range_text(start, end - start)}\n{end - start:,} 字节",
+                        self,
+                    )
+                    return
+            for start, end, image in row["spans"]:
+                if start - slack <= address <= end:
+                    owner = f"{self._name(image)}\n" if len(self._names) > 1 else ""
+                    QToolTip.showText(
+                        event.globalPosition().toPoint(),
+                        f"{owner}{range_text(start, end - start)}\n{end - start:,} 字节",
                         self,
                     )
                     return
         QToolTip.hideText()
+
+    def _name(self, index: int) -> str:
+        return self._names[index] if 0 <= index < len(self._names) else f"镜像 {index + 1}"
 
 
 class HexTableModel(QAbstractTableModel):

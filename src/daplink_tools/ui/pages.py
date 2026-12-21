@@ -1,4 +1,4 @@
-"""The connection bar, the four pages and the confirmation dialog.
+"""The connection bar, the firmware, memory, erase and device pages, and the confirmation dialog.
 
 Pages collect input and show results. They never talk to the worker: MainWindow decides what
 runs, and in which order (for example connecting first when a page asks to read).
@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from daplink_tools.core.images import MAX_IMAGES, overlap_message
 from daplink_tools.core.models import ConnectionConfig, ToolError, address_range, hex_bytes, number
 from daplink_tools.core.probes import DEFAULT_BACKEND, DEFAULT_PROBE_TYPE, type_name
 
@@ -72,6 +73,7 @@ from .widgets import (
     divider,
     hex_address,
     human_size,
+    image_color,
     label,
     line_edit,
     mono_font,
@@ -115,6 +117,7 @@ STATES = {
     "LOCKUP": ("锁死", "danger"),
 }
 NO_PROBE_HINT = "请检查探针的 USB 连接；如果探针正被 Keil、IDE 等调试软件占用，先关闭它们。"
+WARNING_TITLES = {"TARGET_MISMATCH": "备份来自其它目标"}
 
 
 # --- small helpers ----------------------------------------------------------------------------
@@ -138,6 +141,27 @@ def option_text(options: list[tuple[str, str]], value) -> str:
 
 def short_id(value: str) -> str:
     return value if len(value) <= 14 else f"{value[:6]}…{value[-6:]}"
+
+
+def created_text(value: str, seconds: bool = False) -> str:
+    """An ISO 8601 time from a file, as the time written there; anything else unchanged."""
+    try:
+        moment = datetime.fromisoformat(str(value))
+    except ValueError:
+        return str(value or "—")
+    return f"{moment:%Y-%m-%d %H:%M:%S}" if seconds else f"{moment:%Y-%m-%d %H:%M}"
+
+
+def fingerprint(summary: dict | None) -> str:
+    """What was flashed, to recognise it again: the file hash, or for several images each one's hash
+    and BIN address."""
+    if not summary:
+        return ""
+    if summary.get("sha256"):
+        return summary["sha256"]
+    return "+".join(
+        f"{image['sha256']}@{image.get('base_address', '')}" for image in summary.get("images", [])
+    )
 
 
 def when(timestamp: datetime) -> str:
@@ -201,6 +225,23 @@ def region_at(regions: list[dict], address: int) -> dict | None:
     return next((r for r in regions if r["start"] <= address < r["start"] + r["length"]), None)
 
 
+def hash_text(value: str | None) -> str:
+    """A SHA256 in two halves, so it fits a dialog without being cut off."""
+    value = value or "—"
+    return f"{value[:32]}\n{value[32:]}" if len(value) > 32 else value
+
+
+DATA_FORMAT_NAMES = {"ihex": "HEX", "bin": "BIN"}  # How backups keep their bytes.
+
+
+def segment_hashes(segments: list[dict], limit: int = 8) -> str:
+    """Each segment's start and hash, for data split over several files."""
+    lines = [f"0x{item['address']:08X}  {item['sha256'][:16]}…" for item in segments[:limit]]
+    if len(segments) > limit:
+        lines.append(f"… 另有 {len(segments) - limit} 段")
+    return "\n".join(lines)
+
+
 def ranges_text(ranges: list[dict], limit: int = 8) -> str:
     lines = [f"{range_text(r['address'], r['length'])}   {human_size(r['length'])}" for r in ranges[:limit]]
     if len(ranges) > limit:
@@ -245,8 +286,8 @@ class Page(QWidget):
         self.scroll.setWidget(host)
         outer.addWidget(self.scroll, 1)
 
-    def show_banner(self, level: str, title: str, body: str = "") -> None:
-        self.banner.show_message(level, title, body)
+    def show_banner(self, level: str, title: str, body: str = "", action=None) -> None:
+        self.banner.show_message(level, title, body, action)
         self.scroll.ensureWidgetVisible(self.banner)
 
     def clear_banner(self) -> None:
@@ -588,12 +629,18 @@ class ProgramPage(Page):
     verify_requested = Signal()
     cancel_requested = Signal()
     file_chosen = Signal(str)
+    files_chosen = Signal(list)  # Several files at once replace the selection.
+    images_added = Signal(list)
+    image_removed = Signal(int)
+    images_cleared = Signal()
     base_changed = Signal()
     recent_cleared = Signal()
 
     def __init__(self, parent=None):
         super().__init__("固件烧录", "选择固件后按 F5：自动连接，擦写、烧录并逐字节校验", parent)
         self._path = ""
+        self._images: list[dict] = []  # {"path", "base"}: base is the BIN address text.
+        self._image_rows: list[dict] = []
         self._recent: list[str] = []
         self._summary: dict | None = None
         self._regions: list[dict] = []
@@ -660,6 +707,14 @@ class ProgramPage(Page):
         frame, layout = card(margins=(20, 18, 20, 18), spacing=14)
         frame.setObjectName("fileCard")
         self.file_card = frame
+        self.heads = AutoStack()
+        single = QWidget()
+        self.heads.addWidget(single)
+        self.heads.addWidget(self._build_image_list())
+        layout.addWidget(self.heads)
+        layout = QVBoxLayout(single)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(14)
         head = QHBoxLayout()
         head.setSpacing(14)
         self.file_badge = QLabel()
@@ -692,9 +747,17 @@ class ProgramPage(Page):
         self.recent_menu.setToolTipsVisible(True)
         self.recent_button.setMenu(self.recent_menu)
         self.change_button = button(
-            "更换…", self.choose_file, icon_name="folder", tooltip="选择其他固件（Ctrl+O）"
+            "更换…", self.choose_file, icon_name="folder", tooltip="选择其他固件（Ctrl+O）；可以一次选择多个"
+        )
+        self.add_button = button(
+            "添加镜像",
+            self.add_images,
+            icon_name="plus",
+            variant="ghost",
+            tooltip="再添加镜像，例如 bootloader 和应用，一次烧录全部",
         )
         head.addWidget(self.recent_button, 0, Qt.AlignmentFlag.AlignTop)
+        head.addWidget(self.add_button, 0, Qt.AlignmentFlag.AlignTop)
         head.addWidget(self.change_button, 0, Qt.AlignmentFlag.AlignTop)
         layout.addLayout(head)
         layout.addWidget(divider())
@@ -740,6 +803,7 @@ class ProgramPage(Page):
             label("BIN 不含地址信息，从这里开始写入；HEX / ELF 使用文件内的地址", "muted", wrap=True), 1
         )
         layout.addWidget(self.bin_row)
+        layout = self.file_card.layout()
         layout.addWidget(divider())
 
         self.detail = AutoStack()
@@ -760,13 +824,103 @@ class ProgramPage(Page):
         self.map_note = label("", "muted")
         map_head.addWidget(self.map_note)
         ready_layout.addLayout(map_head)
+        self.overlap_note = Banner(closable=False)
+        ready_layout.addWidget(self.overlap_note)
         self.memory_map = MemoryMapBar()
         ready_layout.addWidget(self.memory_map)
-        self.segments = flat_table(["起始地址", "结束地址", "大小", "区域"])
+        self.segments = flat_table(["起始地址", "结束地址", "大小", "区域", "镜像"])
+        self.segments.setColumnHidden(4, True)
         ready_layout.addWidget(self.segments)
         self.detail.addWidget(ready)
         layout.addWidget(self.detail)
         return frame
+
+    def _build_image_list(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+        head = QHBoxLayout()
+        head.setSpacing(14)
+        badge = QLabel()
+        badge.setObjectName("fileBadge")
+        badge.setFixedSize(44, 44)
+        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        icons.bind(badge, "file", "accent", size=22)
+        head.addWidget(badge, 0, Qt.AlignmentFlag.AlignTop)
+        names = QVBoxLayout()
+        names.setSpacing(4)
+        title = QHBoxLayout()
+        title.setSpacing(8)
+        self.images_title = label("", "name")
+        self.images_state = Pill("", "accent")
+        self.images_state.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.images_state.hide()
+        title.addWidget(self.images_title)
+        title.addWidget(self.images_state)
+        title.addStretch(1)
+        names.addLayout(title)
+        self.images_note = label("", "muted", wrap=True)
+        names.addWidget(self.images_note)
+        head.addLayout(names, 1)
+        self.add_more_button = button(
+            "添加…", self.add_images, icon_name="plus", tooltip=f"再添加镜像，最多 {MAX_IMAGES} 个"
+        )
+        self.clear_button = button(
+            "全部移除", self.images_cleared.emit, variant="ghost", icon_name="x", tooltip="移除全部镜像"
+        )
+        head.addWidget(self.clear_button, 0, Qt.AlignmentFlag.AlignTop)
+        head.addWidget(self.add_more_button, 0, Qt.AlignmentFlag.AlignTop)
+        layout.addLayout(head)
+        layout.addWidget(divider())
+        self.image_grid = QGridLayout()
+        self.image_grid.setHorizontalSpacing(14)
+        self.image_grid.setVerticalSpacing(8)
+        self.image_grid.setColumnStretch(1, 1)
+        for column, text in enumerate(("", "镜像", "格式", "写入地址", "大小", "SHA256", "")):
+            if text:
+                self.image_grid.addWidget(label(text, "key"), 0, column)
+        layout.addLayout(self.image_grid)
+        return page
+
+    def _fill_image_rows(self) -> None:
+        for row in self._image_rows:
+            for widget in row["widgets"]:
+                widget.setParent(None)
+                widget.deleteLater()
+        self._image_rows = []
+        for index, image in enumerate(self._images):
+            file = Path(image["path"])
+            dot = QLabel()
+            dot.setFixedSize(10, 10)
+            dot.setStyleSheet(f"background: {image_color(index)}; border-radius: 5px;")
+            name = ElidedLabel(file.name)
+            name.setToolTip(str(file))
+            fmt = Pill(file.suffix.lstrip(".").upper() or "文件", "neutral")
+            fmt.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            if file.suffix.lower() == ".bin":
+                where = line_edit(
+                    image.get("base") or "", mono=True, placeholder="必填，如 0x0000C000", width=150
+                )
+                watch_number(where, f"{file.name} 的写入地址")
+                if not where.text():
+                    set_prop(where, "invalid", True)
+                where.textChanged.connect(lambda text, i=index: self._row_base_changed(i, text))
+            else:
+                where = label("取自文件", "muted")
+            size = label("—", "mono")
+            sha = label("—", "mono")
+            remove = button(icon_name="x", variant="ghost", tooltip=f"移除 {file.name}")
+            remove.clicked.connect(lambda checked=False, i=index: self.image_removed.emit(i))
+            widgets = [dot, name, fmt, where, size, sha, remove]
+            for column, widget in enumerate(widgets):
+                self.image_grid.addWidget(widget, index + 1, column, Qt.AlignmentFlag.AlignVCenter)
+            self._image_rows.append({"widgets": widgets, "base": where, "size": size, "sha": sha})
+
+    def _row_base_changed(self, index: int, text: str) -> None:
+        if 0 <= index < len(self._images):
+            self._images[index]["base"] = text
+            self.base_changed.emit()
 
     def _build_actions(self) -> QFrame:
         frame, layout = card(margins=(18, 14, 18, 14), spacing=12)
@@ -843,26 +997,63 @@ class ProgramPage(Page):
 
     def choose_file(self) -> None:
         start = self._path or (self._recent[0] if self._recent else "")
-        path, _ = QFileDialog.getOpenFileName(self, "选择固件", start, FIRMWARE_FILTER)
-        if path:
-            self.file_chosen.emit(path)
+        paths, _ = QFileDialog.getOpenFileNames(self, "选择固件（可多选）", start, FIRMWARE_FILTER)
+        if len(paths) == 1:
+            self.file_chosen.emit(paths[0])
+        elif paths:
+            self.files_chosen.emit(paths[:MAX_IMAGES])
+
+    def add_images(self) -> None:
+        start = self._path or (self._recent[0] if self._recent else "")
+        paths, _ = QFileDialog.getOpenFileNames(self, "添加镜像", start, FIRMWARE_FILTER)
+        if paths:
+            self.images_added.emit(paths)
 
     def path(self) -> str:
+        """The first image; the only one unless several were chosen."""
         return self._path
+
+    def paths(self) -> list[str]:
+        return [image["path"] for image in self._images]
+
+    def image_entries(self) -> list[dict]:
+        """``{"path", "base"}`` of each image, as typed; for a single file the base is the BIN field."""
+        if len(self._images) == 1:
+            return [{"path": self._path, "base": self.base.text()}]
+        return [dict(image) for image in self._images]
+
+    def multiple(self) -> bool:
+        return len(self._images) > 1
 
     def is_bin(self) -> bool:
         return self._path.lower().endswith(".bin")
 
     def set_path(self, path: str) -> None:
-        self._path = path
+        self.set_images([{"path": path, "base": self.base.text()}] if path else [])
+
+    def set_images(self, images: list[dict]) -> None:
+        """Show these images: ``{"path", "base"}``, where base is the BIN address text. One image uses the
+        single-file card; several are listed, each with its own BIN address."""
+        self._images = [{"path": image["path"], "base": image.get("base") or ""} for image in images]
+        self._path = self._images[0]["path"] if self._images else ""
         self._summary = None
-        self.views.setCurrentIndex(1 if path else 0)
-        if path:
-            file = Path(path)
+        self.views.setCurrentIndex(1 if self._images else 0)
+        several = len(self._images) > 1
+        self.heads.setCurrentIndex(1 if several else 0)
+        self.segments.setColumnHidden(4, not several)
+        if several:
+            self.images_title.setText(f"{len(self._images)} 个镜像")
+            self._fill_image_rows()
+            self.add_more_button.setEnabled(len(self._images) < MAX_IMAGES)
+        elif self._images:
+            file = Path(self._path)
             self.file_name.setText(file.name)
             self.file_dir.setText(str(file.parent))
             self.format_pill.set_state(file.suffix.lstrip(".").upper() or "文件", "neutral")
             self.bin_row.setVisible(self.is_bin())
+            if self._images[0]["base"]:
+                self.base.setText(self._images[0]["base"])
+        if self._images:
             self.show_inspecting()
         self.set_file_state("", "neutral")
         self._update_recent_menu()
@@ -915,17 +1106,33 @@ class ProgramPage(Page):
         """The BIN base address, or None for formats that carry their own addresses."""
         return number(self.base.text(), "BIN 写入地址") if self.is_bin() else None
 
+    def image_specs(self) -> list[dict]:
+        """``{"path", "base_address"}`` of each image, as requests take them; checks the BIN addresses."""
+        if len(self._images) == 1:
+            return [{"path": self._path, "base_address": self.base_address()}]
+        specs = []
+        for image in self._images:
+            spec = {"path": image["path"]}
+            if image["path"].lower().endswith(".bin"):
+                name = Path(image["path"]).name
+                if not image["base"].strip():
+                    raise ToolError(f"请填写 {name} 的写入地址：BIN 不含地址信息")
+                spec["base_address"] = number(image["base"], f"{name} 的写入地址")
+            specs.append(spec)
+        return specs
+
     def params(self) -> dict:
         if not self._path:
             raise ToolError("请先选择固件文件")
-        return {
+        options = {
             "kind": "program",
-            "path": self._path,
-            "base_address": self.base_address(),
             "preserve": self.preserve.isChecked(),
             "run_after": self.run_after.isChecked(),
             "reset_before": self.reset_before.isChecked(),
         }
+        if len(self._images) > 1:
+            return {**options, "images": self.image_specs()}
+        return {**options, "path": self._path, "base_address": self.base_address()}
 
     def summary(self) -> dict | None:
         return self._summary
@@ -943,6 +1150,20 @@ class ProgramPage(Page):
 
     def show_image(self, summary: dict) -> None:
         self._summary = summary
+        if len(self._images) > 1:
+            images = summary.get("images", [])
+            for row, image in zip(self._image_rows, images):
+                row["size"].setText(human_size(image["size"]))
+                row["size"].setToolTip(f"{image['size']:,} 字节")
+                row["sha"].setText(f"{image['sha256'][:8]}…")
+                row["sha"].setToolTip(image["sha256"])
+            regions = len(summary["segments"])
+            self.images_note.setText(
+                f"合计 {human_size(summary['size'])} · {regions} 段 · 按地址顺序一起擦写，共用的擦除块只擦一次"
+            )
+            self._render_layout()
+            self.detail.setCurrentIndex(2)
+            return
         self.stat_size.setText(human_size(summary["size"]))
         self.stat_size.setToolTip(f"{summary['size']:,} 字节")
         self.stat_segments.setText(str(len(summary["segments"])))
@@ -958,6 +1179,11 @@ class ProgramPage(Page):
     def show_image_error(self, message: str) -> None:
         self._summary = None
         self._clear_stats()
+        for row in self._image_rows:
+            row["size"].setText("—")
+            row["sha"].setText("—")
+        if len(self._images) > 1:
+            self.images_note.setText("")
         self.image_error.show_message("error", "无法解析固件", message)
         self.detail.setCurrentIndex(1)
 
@@ -968,9 +1194,12 @@ class ProgramPage(Page):
 
     def _render_layout(self) -> None:
         segments = self._summary["segments"]
-        self.memory_map.set_layout(segments, self._regions)
+        images = self._summary.get("images") or []
+        names = [image["name"] for image in images] if len(images) > 1 else []
+        overlaps = self._summary.get("overlaps") or []
+        self.memory_map.set_layout(segments, self._regions, names, overlaps)
         note, role = ("", "muted") if self._regions else ("连接过目标后，按芯片内存布局显示", "muted")
-        for segment in segments:
+        for segment in segments if not overlaps else ():
             region = region_at(self._regions, segment["address"]) if self._regions else {"kind": "flash"}
             if region is None or region["kind"] != "flash":
                 note, role = f"{hex_address(segment['address'])} 不在目标的 Flash 内，烧录会被拒绝", "danger"
@@ -978,28 +1207,39 @@ class ProgramPage(Page):
             if not region.get("erasable", True):
                 note, role = f"含 {region['name']} 配置区的地址段，本工具不写入配置区", "danger"
                 break
+        if overlaps:
+            note, role = "地址重叠的部分标为红色", "danger"
+            self.overlap_note.show_message(
+                "error", "镜像之间有地址重叠，不能烧录", f"{overlap_message(names, overlaps)}。"
+            )
+        else:
+            self.overlap_note.clear()
         self.map_note.setText(note)
         set_prop(self.map_note, "role", role)
         rows = []
         for segment in segments:
             region = region_at(self._regions, segment["address"])
+            owner = segment.get("image", 0)
             rows.append(
                 [
                     hex_address(segment["address"]),
                     hex_address(segment["address"] + segment["length"] - 1),
                     human_size(segment["length"]),
                     region["name"] if region else "—",
+                    names[owner] if owner < len(names) else "",
                 ]
             )
         fill_table(self.segments, rows, mono={0, 1})
 
     def set_file_state(self, text: str, level: str) -> None:
-        self.file_state.set_state(text, level)
-        self.file_state.setVisible(bool(text))
+        for pill in (self.file_state, self.images_state):
+            pill.set_state(text, level)
+            pill.setVisible(bool(text))
 
     # actions
 
-    def set_inputs_enabled(self, enabled: bool) -> None:
+    def set_inputs_enabled(self, enabled: bool, add: bool = True) -> None:
+        """``add``: whether more images may be added (the backend must support several)."""
         for widget in (
             self.choose_button,
             self.change_button,
@@ -1009,8 +1249,14 @@ class ProgramPage(Page):
             self.reset_before,
             self.run_after,
             self.preserve,
+            self.clear_button,
         ):
             widget.setEnabled(enabled)
+        self.add_button.setEnabled(enabled and add)
+        self.add_more_button.setEnabled(enabled and add and len(self._images) < MAX_IMAGES)
+        for row in self._image_rows:
+            for widget in (row["base"], row["widgets"][-1]):
+                widget.setEnabled(enabled)
 
     def set_busy(self, busy: bool) -> None:
         self.status.setCurrentIndex(1 if busy else 0)
@@ -1037,8 +1283,8 @@ class ProgramPage(Page):
     def set_hint(self, text: str) -> None:
         self.hint.setText(text)
 
-    def show_banner(self, level: str, title: str, body: str = "") -> None:
-        self.result.show_message(level, title, body)
+    def show_banner(self, level: str, title: str, body: str = "", action=None) -> None:
+        self.result.show_message(level, title, body, action)
         self._sync_status()
 
     def clear_banner(self) -> None:
@@ -1583,6 +1829,7 @@ class PlanDialog(QDialog):
     TITLES = {
         "program": "确认烧录",
         "write": "确认按地址写入",
+        "restore": "确认恢复备份",
         "erase_range": "确认范围擦除",
         "erase_all": "确认整片擦除",
     }
@@ -1634,6 +1881,13 @@ class PlanDialog(QDialog):
         details_layout.addLayout(grid)
         layout.addWidget(details)
 
+        for item in plan.get("warnings") or []:
+            # Such as a backup from another target: it is allowed, so it must not be missed.
+            notice = Banner(closable=False)
+            notice.show_message(
+                "error", WARNING_TITLES.get(item.get("code"), "请注意"), item.get("message", "")
+            )
+            layout.addWidget(notice)
         warning = Banner(closable=False)
         warning.show_message("warning", *self.warning(plan))
         layout.addWidget(warning)
@@ -1645,7 +1899,7 @@ class PlanDialog(QDialog):
         buttons.addStretch(1)
         self.cancel_button = button("取消", self.reject)
         self.confirm_button = button(
-            "确认擦除" if erase else "确认写入",
+            "确认擦除" if erase else "确认恢复" if kind == "restore" else "确认写入",
             self.accept,
             variant="danger" if erase else "primary",
             icon_name="erase" if erase else "upload",
@@ -1663,9 +1917,33 @@ class PlanDialog(QDialog):
     def rows(plan: dict) -> list[tuple[str, str, bool]]:
         kind = plan["kind"]
         rows = []
-        if "segments" in plan:
+        if kind == "restore":
+            backup = plan.get("backup") or {}
+            target = backup.get("target") or {}
+            parts = [
+                plan["name"],
+                DATA_FORMAT_NAMES.get(plan.get("format", ""), ""),
+                f"{plan['size']:,} 字节",
+            ]
+            rows.append(("备份", " · ".join(filter(None, parts)), False))
+            source = f"{created_text(backup.get('created', ''), seconds=True)} · 目标 {target.get('id') or '未记录'}"
+            if backup.get("note"):
+                source += f" · {backup['note']}"
+            rows.append(("来源", source, False))
+            if plan.get("sha256"):
+                rows.append(("SHA256", hash_text(plan["sha256"]), True))
+            else:  # One BIN file per range: each one's hash is its range's.
+                rows.append(("各段 SHA256", segment_hashes(plan["segments"]), True))
+            rows.append(("写入范围", ranges_text(plan["segments"]), True))
+            if plan.get("skipped"):
+                rows.append(("不写入", ranges_text(plan["skipped"]), True))
+        elif "segments" in plan:
             rows.append(("数据", f"{plan['name']} · {plan['size']:,} 字节", False))
-            rows.append(("SHA256", plan["sha256"], True))
+            images = plan.get("images") or []
+            if plan.get("sha256") is None and len(images) > 1:
+                rows.append(("镜像", "\n".join(f"{i['name']}  {i['sha256'][:16]}…" for i in images), True))
+            else:
+                rows.append(("SHA256", hash_text(plan["sha256"]), True))
             rows.append(("写入范围", ranges_text(plan["segments"]), True))
         if plan.get("erase_ranges"):
             rows.append(("擦除范围", ranges_text(plan["erase_ranges"]), True))
@@ -1676,7 +1954,7 @@ class PlanDialog(QDialog):
             address = number(plan["requested_address"])
             length = number(plan["requested_length"])
             rows.append(("请求范围", f"{range_text(address, length)}（{length:,} 字节）", True))
-        if kind in {"program", "write"}:
+        if kind in {"program", "write", "restore"}:
             if plan.get("memory_kind") == "flash":
                 rows.append(
                     (
@@ -1705,4 +1983,9 @@ class PlanDialog(QDialog):
             )
         if plan.get("memory_kind") == "ram":
             return "将直接写入 RAM", "写入前会暂停目标；完成后保持暂停，可在设备页继续运行。"
+        if kind == "restore":
+            return (
+                "芯片上这些范围的当前内容将被备份覆盖",
+                "写入前先擦除涉及的擦除块，完成后逐字节读回校验。开始后取消可能留下不完整的内容。",
+            )
         return "写入会先擦除涉及的擦除块", "开始后取消可能留下不完整的内容。"

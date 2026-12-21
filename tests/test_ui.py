@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QFileDialog, QVBoxLayout, QWidget
 from daplink_tools.core.models import ToolError
 from daplink_tools.settings import load_profile, save_profile
 from daplink_tools.ui import theme
-from daplink_tools.ui.main_window import MainWindow
+from daplink_tools.ui.main_window import PAGES, MainWindow
 from daplink_tools.ui.widgets import AutoStack, label
 
 
@@ -326,7 +326,7 @@ def test_window_state_is_restored_on_next_start(qtbot, qapp, tmp_path):
 
 def test_pages_render_and_keep_the_flash_action_visible(qtbot, window, tmp_path):
     window.resize(1280, 900)
-    for index in range(4):
+    for index in range(len(PAGES)):
         window._navigate(index)
         qtbot.waitUntil(lambda i=index: window.pages.currentIndex() == i)
     window._navigate(0)
@@ -479,7 +479,7 @@ def test_reset_communication_warning_preserves_the_backend_message(qtbot, window
 
 
 def test_device_page_connects_and_controls_the_target(qtbot, window):
-    window._navigate(3)
+    window._navigate(PAGES.index("device"))
     click(qtbot, window.device.connect_button)
     qtbot.waitUntil(lambda: idle(window) and window.connected, timeout=10000)
     assert window.device.views.currentIndex() == 1

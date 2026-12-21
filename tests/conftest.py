@@ -13,6 +13,14 @@ def rtt_log_dir(tmp_path, monkeypatch):
     return folder
 
 
+@pytest.fixture(autouse=True)
+def backup_dir(tmp_path, monkeypatch):
+    """Keep backups made by GUI tests in tmp_path instead of the tool installation."""
+    folder = tmp_path / "backups"
+    monkeypatch.setattr("daplink_tools.ui.main_window.default_backup_dir", lambda: folder)
+    return folder
+
+
 @pytest.fixture
 def context():
     return OperationContext()

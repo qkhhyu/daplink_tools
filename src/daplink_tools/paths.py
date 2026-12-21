@@ -18,3 +18,8 @@ def tool_root() -> Path:
 def default_record_dir() -> Path:
     """The recorder creates this directory when recording starts, including missing parents."""
     return tool_root() / "rtt"
+
+
+def default_backup_dir() -> Path:
+    """Memory backups (docs/storage-api.md); beside the RTT logs, created on the first backup."""
+    return tool_root() / "backups"

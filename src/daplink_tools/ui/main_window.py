@@ -50,14 +50,28 @@ from PySide6.QtWidgets import (
 )
 
 from daplink_tools import __version__
+from daplink_tools.core.backup import (
+    backup_name,
+    list_backups,
+    load_backup,
+    plan_ranges,
+    unique_stem,
+    write_backup,
+)
+from daplink_tools.core.compare import backup_source, chip_source, compare, file_source
+from daplink_tools.core.images import MAX_IMAGES
 from daplink_tools.core.models import ToolError
 from daplink_tools.core.probes import type_name
+from daplink_tools.paths import default_backup_dir
 from daplink_tools.settings import load_profile, save_profile
 
 from . import icons, theme
+from .backup_page import BackupPage
 from .client import WorkerClient
+from .compare_page import ComparePage, report_name
 from .inspector import ImageInspector
 from .pages import (
+    DATA_FORMAT_NAMES,
     FIRMWARE_SUFFIXES,
     NO_PROBE_HINT,
     ConnectionBar,
@@ -66,22 +80,28 @@ from .pages import (
     MemoryPage,
     PlanDialog,
     ProgramPage,
+    fingerprint,
     frequency_text,
     state_label,
     when,
 )
 from .probe_model import parse_discovery
 from .rtt_page import ELF_SUFFIXES, RttPage, RttPlaceholder, RttWindow, locate_text
+from .tasks import Tasks
 from .widgets import Console, LinkPill, Pill, button, human_size, native_path, range_text, vline
 
-PAGES = ("program", "memory", "erase", "device", "rtt")
+PAGES = ("program", "memory", "erase", "backup", "compare", "device", "rtt")
+OLD_PAGES = ("program", "memory", "erase", "device", "rtt")  # Settings saved the page as an index here.
 NAVIGATION = (
     ("烧录", "download"),
     ("内存", "memory"),
     ("擦除", "erase"),
+    ("备份", "archive"),
+    ("比对", "compare"),
     ("设备", "device"),
     ("RTT", "terminal"),
 )
+MAX_READ_RANGES = 256
 THEME_MODES = (("system", "跟随系统", "monitor"), ("light", "浅色", "sun"), ("dark", "深色", "moon"))
 MAX_RECENT = 8
 PHASES = {
@@ -98,12 +118,20 @@ PHASES = {
     "rtt_pause": "暂停 RTT 采集…",
     "rtt_resume": "恢复 RTT 采集…",
     "rtt_record": "更改日志保存…",
+    "read_ranges": "读取中…",
 }
-PREPARE_PHASES = {"program": "检查固件…", "write": "检查写入范围…"}
-EXECUTE_PHASES = {"program": "擦写…", "write": "写入…", "erase_range": "擦除…", "erase_all": "整片擦除…"}
+PREPARE_PHASES = {"program": "检查固件…", "write": "检查写入范围…", "restore": "检查备份…"}
+EXECUTE_PHASES = {
+    "program": "擦写…",
+    "write": "写入…",
+    "restore": "恢复…",
+    "erase_range": "擦除…",
+    "erase_all": "整片擦除…",
+}
 EXECUTE_FAILURES = {
     "program": "烧录失败",
     "write": "写入失败",
+    "restore": "恢复失败",
     "erase_range": "擦除失败",
     "erase_all": "整片擦除失败",
 }
@@ -114,6 +142,7 @@ FAILURES = {
     "prepare": "检查未通过",
     "verify": "校验失败",
     "read": "读取失败",
+    "read_ranges": "读取芯片失败",
     "info": "读取目标状态失败",
     "control": "目标控制失败",
     "discard": "操作失败",
@@ -150,14 +179,78 @@ RTT_DONE = {
     "rtt_resume": "已恢复采集",
     "rtt_record": "已更改日志保存",
 }
-# Programming reports erase/write and then read-back; one bar covers both.
+# Programming reports erase/write and then read-back; one bar covers both. Restoring a backup too.
 PROGRAM_WEIGHTS = {"擦写": (0, 85), "读回校验": (85, 15)}
+WEIGHTED_FLOWS = {"program", "restore"}
 CONTROL_TEXT = {"reset": "复位运行", "reset_halt": "复位并暂停", "halt": "暂停", "resume": "继续运行"}
+
+
+AFTER_STATES = {
+    "RUNNING": "目标运行中",
+    "HALTED": "目标已暂停",
+    "SLEEPING": "目标处于睡眠",
+    "RESET": "目标仍处于复位状态",
+    "LOCKUP": "目标锁死",
+}
+
+
+def after_text(plan: dict, data: dict) -> tuple[str, bool]:
+    """What the target does after a verified write, and whether a reset that was asked for left it in a
+    state that needs checking."""
+    state = str(data.get("state") or "").upper()
+    if not plan.get("run_after"):
+        return ("目标保持暂停" if state == "HALTED" else AFTER_STATES.get(state, "目标状态未确认")), False
+    if state == "RUNNING":
+        return "已复位运行", False
+    if state == "SLEEPING":
+        return "已复位，目标处于睡眠", False
+    return AFTER_STATES.get(state, "目标状态未确认"), True
 
 
 def default_settings_path() -> str:
     folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppConfigLocation)
     return str(Path(folder) / "settings.local.json")
+
+
+# --- file work for the storage pages, run off the UI thread (ui/tasks.py) ----------------------
+
+
+def save_backup(folder: str, result: dict, job: dict, session: dict) -> dict:
+    """Write what ``read_ranges`` returned as a backup in ``folder``; returns its summary."""
+    captured = [{**item, "data": base64.b64decode(item["data"], validate=True)} for item in result["ranges"]]
+    target = session["target"]
+    stem = unique_stem(folder, backup_name(target["id"] or "target", job["pieces"], job["regions"]))
+    read = {"state_before": result.get("state_before", ""), "halted": result.get("halted", False)}
+    backup = write_backup(
+        stem,
+        captured,
+        regions=job["regions"],
+        target=target,
+        probe=session["probe"],
+        read={**read, "frequency": session.get("frequency")},
+        note=job["note"],
+        data_format=job.get("format", "ihex"),
+    )
+    return backup.summary()
+
+
+def check_backup(path: str) -> dict:
+    return load_backup(path).summary()
+
+
+def load_side(spec: dict):
+    if spec["kind"] == "backup":
+        return backup_source(spec["path"])
+    return file_source(spec["path"], spec.get("base_address"))
+
+
+def compare_files(left: dict, right: dict, merge_gap: int):
+    return compare(load_side(left), load_side(right), merge_gap)
+
+
+def compare_chip(other, chip_left: bool, result: dict, session: dict, merge_gap: int):
+    chip = chip_source(result, session)
+    return compare(chip, other, merge_gap) if chip_left else compare(other, chip, merge_gap)
 
 
 @dataclass
@@ -169,6 +262,8 @@ class Flow:
     then: Callable[[], None] | None = None
     cancelled: bool = False
     attach: bool = False  # Connect without reset or halt, whatever the connection bar says.
+    local: bool = False  # Working on files in this process right now (writing a backup, comparing).
+    data: dict = field(default_factory=dict)  # What the flow was asked for, for later steps.
     timer: QElapsedTimer = field(default_factory=QElapsedTimer)
 
     def seconds(self) -> float:
@@ -218,6 +313,7 @@ class MainWindow(QMainWindow):
         self._unseen_errors = 0
         self._discovery_seen: tuple | None = None  # What the log last said about probes and drivers.
         self._error: tuple[str, dict] | None = None  # The failing command's error event, for its code.
+        self._read_job: dict | None = None  # What a read_ranges in flight is for: a backup or a comparison.
         self._quiet_discover = False
         self._console_height = 220
         self._rtt_geometry = QByteArray()  # Where the terminal's own window was last.
@@ -237,6 +333,8 @@ class MainWindow(QMainWindow):
 
         self.client = WorkerClient(demo, self, scenario=demo_scenario if demo else "")
         self.inspector = ImageInspector(self)
+        self.storage = Tasks(self)  # Backup listing, checking and writing, one at a time.
+        self.comparer = Tasks(self)  # Comparisons and their reports.
         self.watcher = QFileSystemWatcher(self)
         self._inspect_timer = self._timer(300, self._inspect)
         self._change_timer = self._timer(400, self._check_file)
@@ -292,6 +390,8 @@ class MainWindow(QMainWindow):
         self.program = ProgramPage()
         self.memory = MemoryPage()
         self.erase = ErasePage()
+        self.backup = BackupPage()
+        self.compare = ComparePage()
         self.device = DevicePage()
         self.rtt = RttPage()
         # The RTT entry holds the page, or a placeholder while the page has a window of its own.
@@ -300,7 +400,15 @@ class MainWindow(QMainWindow):
         self.rtt_slot.addWidget(self.rtt)
         self.rtt_slot.addWidget(self.rtt_placeholder)
         self.rtt_window: RttWindow | None = None
-        for page in (self.program, self.memory, self.erase, self.device, self.rtt_slot):
+        for page in (
+            self.program,
+            self.memory,
+            self.erase,
+            self.backup,
+            self.compare,
+            self.device,
+            self.rtt_slot,
+        ):
             self.pages.addWidget(page)
         self.console_panel = self._build_console()
         self.splitter = QSplitter(Qt.Orientation.Vertical)
@@ -483,6 +591,10 @@ class MainWindow(QMainWindow):
         program.verify_requested.connect(self._verify)
         program.cancel_requested.connect(self._cancel)
         program.file_chosen.connect(self._choose_firmware)
+        program.files_chosen.connect(self._choose_images)
+        program.images_added.connect(self._add_images)
+        program.image_removed.connect(self._remove_image)
+        program.images_cleared.connect(lambda: self._flow is None and self._set_images([]))
         program.base_changed.connect(self._base_changed)
         program.recent_cleared.connect(self._clear_recent)
         program.run_after.toggled.connect(lambda _: self._update_hint())
@@ -491,6 +603,15 @@ class MainWindow(QMainWindow):
         self.memory.export_requested.connect(self._export_memory)
         self.erase.erase_range_requested.connect(self._erase_range)
         self.erase.erase_all_requested.connect(self._erase_all)
+        backup = self.backup
+        backup.backup_requested.connect(self._backup)
+        backup.restore_requested.connect(self._restore_backup)
+        backup.compare_requested.connect(self._compare_backup)
+        backup.refresh_requested.connect(self._scan_backups)
+        backup.folder_changed.connect(lambda _: self._scan_backups())
+        backup.selection_changed.connect(self._check_backup)
+        self.compare.compare_requested.connect(self._compare)
+        self.compare.export_requested.connect(self._export_report)
         self.device.connect_requested.connect(self._connect_clicked)
         self.device.refresh_requested.connect(self._refresh_info)
         self.device.control_requested.connect(self._control)
@@ -559,6 +680,8 @@ class MainWindow(QMainWindow):
             if hasattr(self, "program"):
                 self.program.memory_map.update()
                 self.memory.table.viewport().update()
+                self.backup.refresh_colors()
+                self.compare.refresh_colors()
         finally:
             self._applying_theme = False
 
@@ -581,6 +704,8 @@ class MainWindow(QMainWindow):
         item = self.nav.button(index)
         if not item.isChecked():
             item.setChecked(True)
+        if PAGES[index] == "backup":
+            self._scan_backups()  # Files may have been added or removed outside the tool.
         self._update_task_area()
 
     def _current_page(self) -> str:
@@ -659,6 +784,8 @@ class MainWindow(QMainWindow):
             "program": self.program,
             "memory": self.memory,
             "erase": self.erase,
+            "backup": self.backup,
+            "compare": self.compare,
             "device": self.device,
             "rtt": self.rtt,
         }[origin]
@@ -727,10 +854,17 @@ class MainWindow(QMainWindow):
         self.connection.set_inputs_enabled(free and not connected)
         self.connection.refresh_button.setEnabled(idle and not connected)
         self.connection.connect_button.setEnabled(idle)
-        has_image = self._image is not None
-        self.program.program_button.setEnabled(allowed("program") and has_image)
-        self.program.verify_button.setEnabled(allowed("verify") and has_image)
-        self.program.set_inputs_enabled(free)
+        image = self._image
+        # Several images need a backend that takes them; overlapping images are never written.
+        usable = image is not None and not image.get("overlaps")
+        several = self.program.multiple() and capabilities is not None and "multi_image" not in capabilities
+        self.program.program_button.setEnabled(allowed("program") and usable and not several)
+        self.program.verify_button.setEnabled(allowed("verify") and usable and not several)
+        self.program.set_inputs_enabled(free, add=capabilities is None or "multi_image" in capabilities)
+        self.backup.set_actions(
+            backup=allowed("backup"), restore=allowed("restore"), compare=allowed("compare")
+        )
+        self.compare.set_chip_allowed(allowed("compare"))
         self.memory.read_button.setEnabled(allowed("read"))
         self.memory.write_button.setEnabled(allowed("write"))
         self.memory.set_result_actions_enabled(free)
@@ -801,11 +935,15 @@ class MainWindow(QMainWindow):
         elif image is None:
             failed = self.program.detail.currentIndex() == 1
             text = "固件无法解析，请先处理上方的问题。" if failed else "正在解析固件…"
+        elif image.get("overlaps"):
+            text = "镜像之间有地址重叠，不能烧录。请移除其中一个，或修改 BIN 的写入地址。"
         elif not self.client.ready:
             text = "后端未就绪，请稍候；如果已停止，可以在状态栏重启后端。"
         else:
             after = "校验后复位运行" if self.program.run_after.isChecked() else "校验后保持暂停"
-            work = f"写入 {len(image['segments'])} 段共 {human_size(image['size'])}，{after}"
+            images = len(image.get("images") or [])
+            what = f"{images} 个镜像" if images > 1 else f"{len(image['segments'])} 段"
+            work = f"写入 {what}共 {human_size(image['size'])}，{after}"
             if self.connected:
                 text = f"将向 {self._device.get('target', '目标')} {work}。按 F5 开始。"
             elif self.connection.missing_probe_id():
@@ -825,7 +963,9 @@ class MainWindow(QMainWindow):
         inline = self._flow is not None and self._flow.origin == "program" and self.pages.currentIndex() == 0
         for widget in (self.task_progress, self.task_time, self.task_cancel):
             widget.setVisible(active and not inline)
-        self.task_cancel.setEnabled(active and not (self._flow and self._flow.cancelled))
+        self.task_cancel.setEnabled(
+            active and not (self._flow and (self._flow.cancelled or self._flow.local))
+        )
         if active:
             self._done_timer.stop()
         self.task_label.setVisible(not inline and (active or bool(self.task_label.text())))
@@ -873,15 +1013,21 @@ class MainWindow(QMainWindow):
         self._update_enabled()
         return self._flow
 
-    def _finish(self, level: str | None = None, title: str = "", body: str = "", done: str = "") -> None:
+    def _finish(
+        self, level: str | None = None, title: str = "", body: str = "", done: str = "", action=None
+    ) -> None:
+        """``action``: ``(text, callback)`` for a button on the result, such as opening the differences."""
         flow, self._flow = self._flow, None
         self._tick.stop()
+        self._read_job = None
         if flow is None:
             return
         if flow.origin == "program":
             self.program.set_busy(False)
+        if flow.origin == "compare":
+            self.compare.set_busy(False)
         if level:
-            self._page(flow.origin).show_banner(level, title, body)
+            self._page(flow.origin).show_banner(level, title, body, *([action] if action else []))
         self._show_done(f"{done or title or '完成'} · {flow.seconds():.1f} s")
         self._update_enabled()
         self._rtt_pump()  # RTT sends waited for this flow.
@@ -935,6 +1081,8 @@ class MainWindow(QMainWindow):
     def _cancel(self) -> None:
         if self._flow is None and (not self.client.busy or self._lane):
             return
+        if self._flow is not None and self._flow.local and not self.client.busy:
+            return  # Files are being written or compared; that finishes in moments.
         if self._flow is not None:
             self._flow.cancelled = True
         if self.client.busy and not self._lane:  # A waiting command is dropped when the send returns.
@@ -1006,6 +1154,265 @@ class MainWindow(QMainWindow):
         if self._start_flow("erase_all", "erase"):
             self._with_connection(lambda: self._submit("prepare", {"kind": "erase_all"}))
 
+    # backups
+
+    def _session(self) -> dict:
+        """Who read the target: for backup descriptions and the chip side of a comparison."""
+        device = self._device
+        return {
+            "target": {"id": self.connection.raw_config()["target"], "name": device.get("target", "")},
+            "probe": {
+                "backend": device.get("backend_id") or "pyocd",
+                "probe_type": device.get("probe_type") or "cmsisdap",
+                "probe_id": device.get("probe_id", ""),
+            },
+            "frequency": device.get("frequency"),
+            "read_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        }
+
+    def _backup(self) -> None:
+        try:
+            request = self.backup.backup_request()
+        except ToolError as exc:
+            self.backup.show_banner("error", "无法备份", str(exc))
+            return
+        flow = self._start_flow("backup", "backup")
+        if flow:
+            flow.data = {**request, "folder": self.backup.folder()}
+            self._with_connection(lambda: self._read_for_backup(flow))
+
+    def _read_for_backup(self, flow: Flow) -> None:
+        regions = list(self._device.get("regions", []))
+        try:
+            pieces = plan_ranges(flow.data["ranges"], regions)
+        except ToolError as exc:
+            self._finish("error", "备份范围无效", str(exc))
+            return
+        self._read_job = {"kind": "backup", "pieces": pieces, "regions": regions, **flow.data}
+        spans = [{"address": piece["address"], "length": piece["length"]} for piece in pieces]
+        self._submit("read_ranges", {"ranges": spans, "halt": flow.data["halt"]})
+
+    def _save_backup(self, flow: Flow, job: dict, result: dict) -> None:
+        flow.local = True
+        self._set_phase("写入备份文件…", None)
+        self._update_task_area()
+        self.storage.run(
+            save_backup,
+            job["folder"],
+            result,
+            job,
+            self._session(),
+            done=lambda summary: self._backup_saved(flow, summary, result.get("warning", "")),
+            failed=lambda message, _code: self._flow is flow and self._finish("error", "备份失败", message),
+        )
+
+    def _backup_saved(self, flow: Flow, summary: dict, warning: str) -> None:
+        if self._flow is not flow:
+            return
+        ranges = summary["ranges"]
+        text = f"{summary['name']} · {len(ranges)} 段 · {human_size(summary['size'])}"
+        self._append_log("SUCCESS", f"备份完成：{text} → {summary['path']}")
+        files = len(summary["data_files"])
+        kind = DATA_FORMAT_NAMES.get(summary["format"], summary["format"])
+        saved = f"{files} 个 {kind} 文件和描述文件" if files > 1 else f"{kind} 文件和描述文件"
+        body = f"{text}\n{saved}已保存到 {Path(summary['path']).parent}，写出后已重新读取核对。"
+        if warning:
+            body += f"\n{warning}"
+        self._finish(
+            "warning" if warning else "success",
+            "备份完成",
+            body,
+            action=("打开目录", self.backup._open_folder),
+        )
+        self._scan_backups(select=summary["path"])
+
+    def _scan_backups(self, select: str = "") -> None:
+        folder = self.backup.folder()
+        if not folder:
+            return
+        self.backup.show_scanning()
+
+        def listed(entries: list) -> None:
+            if folder == self.backup.folder():
+                self.backup.show_list(entries)
+                if select:
+                    self.backup.select(select)
+
+        def failed(message: str, _code: str) -> None:
+            if folder == self.backup.folder():
+                self.backup.show_list([])
+                self.backup.show_banner("error", "无法读取备份目录", message)
+
+        self.storage.run(list_backups, folder, done=listed, failed=failed)
+
+    def _check_backup(self, path: str) -> None:
+        if not path:
+            return
+        self.storage.run(
+            check_backup,
+            path,
+            done=lambda summary: self.backup.selected_path() == path and self.backup.show_backup(summary),
+            failed=lambda message, _code: (
+                self.backup.selected_path() == path and self.backup.show_backup_error(message)
+            ),
+        )
+
+    def _restore_backup(self) -> None:
+        try:
+            params = self.backup.restore_params()
+        except ToolError as exc:
+            self.backup.show_banner("error", "无法恢复", str(exc))
+            return
+        flow = self._start_flow("restore", "backup")
+        if flow:
+            flow.data = params
+            self._with_connection(lambda: self._submit("prepare", params))
+
+    def _compare_backup(self) -> None:
+        loaded = self.backup.loaded()
+        if loaded:
+            self._compare_against_chip({"kind": "backup", "path": loaded["path"]})
+
+    # comparisons
+
+    def _compare_against_chip(self, side: dict) -> None:
+        """A against the chip: from a failed verification or from a backup."""
+        if self._flow is not None or self._confirming:
+            return
+        if side["kind"] == "backup":
+            self.compare.left.set_backup(side["path"])
+        else:
+            self.compare.left.set_file(side["path"], side.get("base_address"))
+        self.compare.right.set_kind("chip")
+        self._navigate(PAGES.index("compare"))
+        self._compare()
+
+    def _compare(self) -> None:
+        try:
+            request = self.compare.request()
+        except ToolError as exc:
+            self.compare.show_banner("error", "无法比对", str(exc))
+            return
+        left, right, gap = request["left"], request["right"], request["merge_gap"]
+        chip_left = left["kind"] == "chip"
+        if not chip_left and right["kind"] != "chip":
+            if not self.compare.compare_button.isEnabled():
+                return
+            self.compare.clear_banner()
+            self.compare.set_busy(True)
+            self.comparer.run(
+                compare_files,
+                left,
+                right,
+                gap,
+                done=self._compared,
+                failed=lambda message, _code: self.compare.show_failure("无法比对", message),
+            )
+            return
+        flow = self._start_flow("compare", "compare")
+        if flow is None:
+            return
+        flow.local = True
+        flow.data = request
+        self.compare.set_busy(True, "正在加载另一侧…")
+        self._set_phase("加载比对文件…", None)
+        self._update_task_area()
+        self.comparer.run(
+            load_side,
+            right if chip_left else left,
+            done=lambda source: self._read_for_compare(flow, source),
+            failed=lambda message, _code: self._flow is flow and self._finish("error", "无法比对", message),
+        )
+
+    def _read_for_compare(self, flow: Flow, source) -> None:
+        if self._flow is not flow:
+            return
+        if flow.cancelled:
+            self._finish("warning", "已取消", "没有读取芯片。")
+            return
+        spans = [{"address": segment.address, "length": len(segment.data)} for segment in source.segments]
+        if len(spans) > MAX_READ_RANGES:
+            self._finish(
+                "error",
+                "无法比对",
+                f"{source.name} 有 {len(spans)} 个地址段，超过一次读取的上限 {MAX_READ_RANGES} 段。",
+            )
+            return
+        request = flow.data
+        chip_left = request["left"]["kind"] == "chip"
+        halt = (request["left"] if chip_left else request["right"])["halt"]
+        flow.local = False
+        self.compare.set_busy(True, "正在读取芯片…")
+        self._update_task_area()
+        self._read_job = {
+            "kind": "compare",
+            "source": source,
+            "chip_left": chip_left,
+            "gap": request["merge_gap"],
+        }
+        self._with_connection(lambda: self._submit("read_ranges", {"ranges": spans, "halt": halt}))
+
+    def _compare_read(self, flow: Flow, job: dict, result: dict) -> None:
+        flow.local = True
+        self.compare.set_busy(True, "正在比对…")
+        self._set_phase("比对中…", None)
+        self._update_task_area()
+
+        def done(comparison) -> None:
+            if self._flow is not flow:
+                return
+            self._compared(comparison)
+            warning = result.get("warning", "")
+            if warning:
+                self._finish("warning", "比对完成，但目标没有恢复运行", warning)
+            else:
+                self._finish(done="比对完成")
+
+        self.comparer.run(
+            compare_chip,
+            job["source"],
+            job["chip_left"],
+            result,
+            self._session(),
+            job["gap"],
+            done=done,
+            failed=lambda message, _code: self._flow is flow and self._finish("error", "比对失败", message),
+        )
+
+    def _compared(self, comparison) -> None:
+        self.compare.set_busy(False)
+        self.compare.clear_banner()
+        self.compare.show_result(comparison)
+        left, right = comparison.left.name, comparison.right.name
+        self._append_log(
+            "SUCCESS" if comparison.equal else "INFO", f"比对 {left} 与 {right}：{comparison.result_text()}"
+        )
+
+    def _export_report(self) -> None:
+        result = self.compare.result()
+        if result is None:
+            return
+        start = str(Path(self.backup.folder() or ".") / report_name())
+        path, _ = QFileDialog.getSaveFileName(self, "导出比对报告", start, "文本报告 (*.txt);;所有文件 (*)")
+        if not path:
+            return
+        path = native_path(path)
+
+        def write() -> str:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            result.write_report(path)
+            return path
+
+        def written(_path: str) -> None:
+            self._append_log("INFO", f"已导出比对报告：{path}")
+            self.compare.show_banner("success", "报告已导出", path)
+
+        self.comparer.run(
+            write,
+            done=written,
+            failed=lambda message, _code: self.compare.show_banner("error", "导出报告失败", message),
+        )
+
     def _connect_clicked(self) -> None:
         if self._start_flow("connect", self._current_page()):
             self._with_connection(lambda: self._finish(done="已连接"))
@@ -1067,7 +1474,7 @@ class MainWindow(QMainWindow):
 
     def _progress(self, phase: str, value: int) -> None:
         flow = self._flow
-        if flow and flow.kind == "program" and phase in PROGRAM_WEIGHTS:
+        if flow and flow.kind in WEIGHTED_FLOWS and phase in PROGRAM_WEIGHTS:
             start, span = PROGRAM_WEIGHTS[phase]
             value = start + value * span // 100
         self._set_phase(phase, value)
@@ -1083,6 +1490,7 @@ class MainWindow(QMainWindow):
             "execute": self._on_execute,
             "verify": self._on_verify,
             "read": self._on_read,
+            "read_ranges": self._on_read_ranges,
             "control": self._on_control,
             "rtt_send": self._on_rtt_send,
         }
@@ -1157,6 +1565,8 @@ class MainWindow(QMainWindow):
         flow = self._flow
         if flow is None:
             return
+        for warning in plan.get("warnings") or []:
+            self._append_log("WARNING", warning.get("message", ""))
         if flow.cancelled:
             self._submit("discard")
         elif plan["kind"] == "program":
@@ -1204,31 +1614,21 @@ class MainWindow(QMainWindow):
             self._set_state("状态待确认")
         seconds = self._flow.seconds() if self._flow else 0.0
         level = "warning" if data.get("warning") else "success"
-        if kind == "program":
-            self._last_flash = {
-                "sha256": plan.get("sha256", ""),
-                "name": plan.get("name", ""),
-                "time": datetime.now().isoformat(timespec="seconds"),
-                "target": self._device.get("target", ""),
-            }
-            self._update_file_state()
-            title = "烧录完成，校验通过"
-            state = str(data.get("state") or "").upper()
-            after = {
-                "RUNNING": "目标运行中",
-                "HALTED": "目标已暂停",
-                "SLEEPING": "目标处于睡眠",
-                "RESET": "目标仍处于复位状态",
-                "LOCKUP": "目标锁死",
-            }.get(state, "目标状态未确认")
-            if plan.get("run_after"):
-                if state == "RUNNING":
-                    after = "已复位运行"
-                elif state == "SLEEPING":
-                    after = "已复位，目标处于睡眠"
-                else:
-                    level = "warning"
-                    title = "烧录校验通过，运行状态需确认"
+        if kind in {"program", "restore"}:
+            if kind == "program":
+                self._last_flash = {
+                    "sha256": fingerprint(plan),
+                    "name": plan.get("name", ""),
+                    "time": datetime.now().isoformat(timespec="seconds"),
+                    "target": self._device.get("target", ""),
+                }
+                self._update_file_state()
+            done = "烧录" if kind == "program" else "恢复"
+            title = f"{done}完成，校验通过"
+            after, doubtful = after_text(plan, data)
+            if doubtful:
+                level = "warning"
+                title = f"{done}校验通过，运行状态需确认"
             body = (
                 f"{plan.get('name', '')} · {len(plan.get('segments', []))} 段 · "
                 f"{human_size(plan.get('size', 0))} · 用时 {seconds:.1f} s · {after}"
@@ -1255,6 +1655,22 @@ class MainWindow(QMainWindow):
         self.memory.show_data(data["address"], raw, data["sha256"])
         self._append_log("INFO", f"读取 {range_text(data['address'], len(raw))}，{len(raw):,} 字节")
         self._finish(done=f"读取完成 · {human_size(len(raw))}")
+
+    def _on_read_ranges(self, data: dict) -> None:
+        flow, job = self._flow, self._read_job
+        self._read_job = None
+        if flow is None or job is None:
+            return
+        total = sum(item["length"] for item in data.get("ranges", []))
+        self._append_log("INFO", f"读取 {len(data.get('ranges', []))} 段，{total:,} 字节")
+        if data.get("warning"):
+            self._append_log("WARNING", data["warning"])
+        if flow.cancelled:
+            self._finish("warning", "已取消", "读取已完成，没有保存或比对。")
+        elif job["kind"] == "backup":
+            self._save_backup(flow, job, data)
+        else:
+            self._compare_read(flow, job, data)
 
     def _on_control(self, data: dict) -> None:
         state = data.get("state", "")
@@ -1296,12 +1712,38 @@ class MainWindow(QMainWindow):
             title = EXECUTE_FAILURES.get((self._plan or {}).get("kind", ""), "执行失败")
         elif command == "connect" and code in PROBE_FAILURES:
             title = PROBE_FAILURES[code]
+        elif command == "read_ranges" and self._flow.kind == "backup":
+            title = "备份失败"
         else:
             title = FAILURES.get(command, "操作失败")
         if self._flow.origin != "rtt" and self.rtt.snapshot.get("reason") == "operation_failed":
             # Capture stays paused because of this; the reason belongs next to the log it interrupted.
             self.rtt.note(f"{title}：{message}", "warning" if cancelled else "error")
-        self._finish("warning" if cancelled else "error", title, message)
+        action = None
+        if code == "VERIFY_MISMATCH" and not cancelled:
+            side = self._mismatch_side(command, (detail[1].get("details") or {}) if detail else {})
+            if side is not None:
+                action = ("查看差异", lambda: self._compare_against_chip(side))
+        self._finish("warning" if cancelled else "error", title, message, action=action)
+
+    def _mismatch_side(self, command: str, details: dict) -> dict | None:
+        """What a failed verification compared against the chip, for the compare page."""
+        kind = (self._plan or {}).get("kind") if command == "execute" else self._flow.kind
+        if kind == "restore":
+            path = self._flow.data.get("path")
+            return {"kind": "backup", "path": path} if path else None
+        if kind not in {"program", "verify"}:
+            return None
+        try:
+            specs = self.program.image_specs()
+        except ToolError:
+            return None
+        index = 0
+        address = details.get("address")
+        for segment in (self._image or {}).get("segments", []) if isinstance(address, int) else ():
+            if segment["address"] <= address < segment["address"] + segment["length"]:
+                index = segment.get("image", 0)
+        return {"kind": "file", **specs[min(index, len(specs) - 1)]}
 
     # --- RTT ----------------------------------------------------------------------------------
 
@@ -1511,7 +1953,7 @@ class MainWindow(QMainWindow):
             self._refresh_status()
 
     def _apply_regions(self, regions: list) -> None:
-        for page in (self.program, self.memory, self.erase):
+        for page in (self.program, self.memory, self.erase, self.backup):
             page.set_regions(regions)
 
     def _apply_known_regions(self) -> None:
@@ -1532,26 +1974,87 @@ class MainWindow(QMainWindow):
         self._add_recent(path)
         self._append_log("INFO", f"已选择固件：{path}")
 
+    def _choose_images(self, paths: list) -> None:
+        """Several files chosen at once: they replace the selection and are programmed together."""
+        if self._flow is not None:
+            return
+        entries = self._new_entries([], paths)
+        if len(entries) == 1:
+            self._choose_firmware(entries[0]["path"])
+            return
+        self.program.clear_banner()
+        self._set_images(entries)
+        for entry in reversed(entries):
+            self._add_recent(entry["path"])
+        self._append_log(
+            "INFO", f"已选择 {len(entries)} 个镜像：" + "、".join(Path(e["path"]).name for e in entries)
+        )
+
+    def _add_images(self, paths: list) -> None:
+        if self._flow is not None:
+            return
+        current = self.program.image_entries() if self.program.path() else []
+        entries = self._new_entries(current, paths)
+        added = entries[len(current) :]
+        if not added:
+            return
+        self.program.clear_banner()
+        self._set_images(entries)
+        for entry in added:
+            self._add_recent(entry["path"])
+        self._append_log("INFO", "已添加镜像：" + "、".join(Path(e["path"]).name for e in added))
+
+    def _new_entries(self, current: list[dict], paths: list) -> list[dict]:
+        """``current`` plus the files not in it yet, at most MAX_IMAGES; a BIN starts without an address."""
+        entries = list(current)
+        known = {os.path.normcase(os.path.abspath(entry["path"])) for entry in entries}
+        for path in paths:
+            path = os.path.normpath(path)
+            key = os.path.normcase(os.path.abspath(path))
+            if key in known:
+                continue
+            if len(entries) >= MAX_IMAGES:
+                self.program.show_banner("warning", f"最多 {MAX_IMAGES} 个镜像", "多出的文件没有添加。")
+                break
+            known.add(key)
+            entries.append({"path": path, "base": ""})
+        return entries
+
+    def _remove_image(self, index: int) -> None:
+        if self._flow is not None:
+            return
+        entries = self.program.image_entries()
+        if 0 <= index < len(entries):
+            removed = entries.pop(index)
+            self.program.clear_banner()
+            self._set_images(entries)
+            self._append_log("INFO", f"已移除镜像：{Path(removed['path']).name}")
+
     def _set_firmware(self, path: str) -> None:
+        self._set_images([{"path": path, "base": self.program.base.text()}] if path else [])
+
+    def _set_images(self, entries: list[dict]) -> None:
         self._inspect_timer.stop()
-        self.program.set_path(path)
-        self.rtt.set_program_file(path)
+        self.program.set_images(entries)
+        self.rtt.set_program_file(entries[0]["path"] if entries else "")
         self._image = None
         self._inspect_token = -1
         self._file_signature = None
         self._file_updated = None
-        self._watch(path)
-        if path:
+        self._watch([entry["path"] for entry in entries])
+        if entries:
             self._inspect()
         self._update_enabled()
 
-    def _watch(self, path: str) -> None:
+    def _watch(self, paths: list[str]) -> None:
         watched = self.watcher.files() + self.watcher.directories()
         if watched:
             self.watcher.removePaths(watched)
-        if path and os.path.exists(path):
+        existing = [path for path in paths if os.path.exists(path)]
+        if existing:
             # Build tools often replace the file, which drops a file watch; the folder watch stays.
-            self.watcher.addPaths([path, os.path.dirname(path) or "."])
+            folders = list(dict.fromkeys(os.path.dirname(path) or "." for path in existing))
+            self.watcher.addPaths(existing + folders)
 
     @staticmethod
     def _signature(path: str):
@@ -1561,8 +2064,11 @@ class MainWindow(QMainWindow):
             return None
         return stat.st_mtime_ns, stat.st_size
 
+    def _signatures(self) -> tuple:
+        return tuple(self._signature(path) for path in self.program.paths())
+
     def _base_changed(self) -> None:
-        if self.program.path() and self.program.is_bin():
+        if self.program.path() and (self.program.is_bin() or self.program.multiple()):
             if self._flow is None:
                 self.program.clear_banner()
             self._image = None
@@ -1574,32 +2080,37 @@ class MainWindow(QMainWindow):
         if not path:
             return
         try:
-            base = self.program.base_address()
+            specs = self.program.image_specs()
         except ToolError as exc:
             self._image = None
             self._inspect_token = -1
             self.program.show_image_error(str(exc))
             self._update_enabled()
             return
-        self._file_signature = self._signature(path)
+        self._file_signature = self._signatures()
         self._inspect_reason = reason
-        self._inspect_token = self.inspector.inspect(path, base)
+        if len(specs) > 1:
+            self._inspect_token = self.inspector.inspect_images(specs)
+        else:
+            self._inspect_token = self.inspector.inspect(path, specs[0]["base_address"])
         self.program.show_inspecting()
 
     def _check_file(self) -> None:
-        path = self.program.path()
-        if not path:
+        paths = self.program.paths()
+        if not paths:
             return
-        if path not in self.watcher.files() and os.path.exists(path):
-            self.watcher.addPath(path)
-        signature = self._signature(path)
+        for path in paths:
+            if path not in self.watcher.files() and os.path.exists(path):
+                self.watcher.addPath(path)
+        signature = self._signatures()
         if signature == self._file_signature:
             return
-        if signature is None:
+        missing = next((path for path, stat in zip(paths, signature) if stat is None), None)
+        if missing is not None:
             self._file_signature = None
             self._image = None
             self._inspect_token = -1
-            self.program.show_image_error(f"找不到文件：{path}\n可能已被删除、移动，或正在重新生成。")
+            self.program.show_image_error(f"找不到文件：{missing}\n可能已被删除、移动，或正在重新生成。")
             self._update_enabled()
             return
         self._file_updated = datetime.now()
@@ -1611,7 +2122,10 @@ class MainWindow(QMainWindow):
         self._image = summary
         self.program.show_image(summary)
         if self._inspect_reason == "changed":
-            self._append_log("INFO", f"固件已更新：{summary['name']} · SHA256 {summary['sha256'][:16]}…")
+            sha = summary.get("sha256")
+            self._append_log(
+                "INFO", f"固件已更新：{summary['name']}" + (f" · SHA256 {sha[:16]}…" if sha else "")
+            )
         self._update_file_state()
         self._update_enabled()
 
@@ -1624,7 +2138,7 @@ class MainWindow(QMainWindow):
 
     def _update_file_state(self) -> None:
         image, last = self._image, self._last_flash
-        if image and last and last.get("sha256") == image.get("sha256"):
+        if image and last and last.get("sha256") == fingerprint(image):
             try:
                 stamp = when(datetime.fromisoformat(str(last.get("time", ""))))
             except ValueError:
@@ -1664,11 +2178,14 @@ class MainWindow(QMainWindow):
         self.memory.show_banner("success", "已导出", f"{len(model.raw):,} 字节 → {path}")
 
     def _profile_data(self) -> dict:
+        entries = self.program.image_entries() if self.program.path() else []
+        first = entries[0]["base"] if len(entries) > 1 and entries[0]["base"] else self.program.base.text()
         return {
             "connection": self.connection.raw_config(),
             "program": {
                 "path": self.program.path(),
-                "base_address": self.program.base.text(),
+                "base_address": first,
+                "extra_images": [{"path": e["path"], "base_address": e["base"]} for e in entries[1:]],
                 "preserve": self.program.preserve.isChecked(),
                 "run_after": self.program.run_after.isChecked(),
                 "reset_before": self.program.reset_before.isChecked(),
@@ -1679,6 +2196,7 @@ class MainWindow(QMainWindow):
                 "write_address": self.memory.write_address.text(),
             },
             "erase": {"address": self.erase.address.text(), "length": self.erase.length.text()},
+            "backup": self.backup.config_data(),
             "rtt": self.rtt.config_data(),
         }
 
@@ -1698,9 +2216,18 @@ class MainWindow(QMainWindow):
         self.memory.write_address.setText(str(memory.get("write_address", "0x00000000")))
         self.erase.address.setText(str(erase.get("address", "0x00000000")))
         self.erase.length.setText(str(erase.get("length", "0x1000")))
+        self.backup.apply_config(data.get("backup"))  # Absent in profiles saved before backups.
         path = str(program.get("path") or "")
-        if path != self.program.path():
-            self._set_firmware(path)
+        extra = program.get("extra_images")
+        entries = [{"path": path, "base": self.program.base.text()}] if path else []
+        if path and isinstance(extra, list):
+            entries += [
+                {"path": str(item["path"]), "base": str(item.get("base_address") or "")}
+                for item in extra[: MAX_IMAGES - 1]
+                if isinstance(item, dict) and item.get("path")
+            ]
+        if [entry["path"] for entry in entries] != (self.program.paths() if self.program.path() else []):
+            self._set_images(entries)
         self._apply_known_regions()
 
     def _read_settings(self) -> tuple[dict, str]:
@@ -1723,6 +2250,9 @@ class MainWindow(QMainWindow):
         self._last_flash = last if isinstance(last, dict) else None
         regions = ui.get("regions")
         self._known_regions = regions if isinstance(regions, dict) else {}
+        folder = ui.get("backup_folder")
+        self.backup.set_folder(folder if isinstance(folder, str) and folder else str(default_backup_dir()))
+        self.compare.apply_config(ui.get("compare"))
         try:
             self._apply_profile(settings)
         except (AttributeError, TypeError, ValueError) as exc:
@@ -1736,7 +2266,9 @@ class MainWindow(QMainWindow):
         if ui.get("console"):
             QTimer.singleShot(0, lambda: self._set_console(True))
         page = ui.get("page")
-        self._navigate(page if isinstance(page, int) and 0 <= page < len(PAGES) else 0)
+        if isinstance(page, int) and not isinstance(page, bool) and 0 <= page < len(OLD_PAGES):
+            page = OLD_PAGES[page]  # Saved by an earlier version, before the storage pages.
+        self._navigate(PAGES.index(page) if page in PAGES else 0)
         if ui.get("memory_mode") in (0, 1):
             self.memory.mode.setCurrentIndex(ui["memory_mode"])
         self.rtt.apply_view(ui.get("rtt"))
@@ -1753,7 +2285,7 @@ class MainWindow(QMainWindow):
         data = self._profile_data()
         data["ui"] = {
             "theme": self._theme_mode,
-            "page": self.pages.currentIndex(),
+            "page": self._current_page(),
             "memory_mode": self.memory.mode.currentIndex(),
             "recent": self._recent,
             "console": not self.console_panel.isHidden(),
@@ -1763,6 +2295,8 @@ class MainWindow(QMainWindow):
             "regions": self._known_regions,
             "rtt": self.rtt.view_data(),
             "rtt_window": self._rtt_window_data(),
+            "backup_folder": self.backup.folder(),
+            "compare": self.compare.config_data(),
         }
         return data
 
@@ -1818,12 +2352,21 @@ class MainWindow(QMainWindow):
 
     # --- window events ------------------------------------------------------------------------
 
-    def _dropped_path(self, event) -> str | None:
+    def _dropped_paths(self, event) -> list[str]:
+        """Firmware files dropped on the window; the storage pages take files on their own fields."""
         urls = event.mimeData().urls()
-        if self._flow is not None or self._confirming or len(urls) != 1 or not urls[0].isLocalFile():
-            return None
-        path = native_path(urls[0].toLocalFile())
-        return path if path.lower().endswith(FIRMWARE_SUFFIXES) else None
+        if self._flow is not None or self._confirming or not 1 <= len(urls) <= MAX_IMAGES:
+            return []
+        if self._current_page() in {"backup", "compare"}:
+            return []
+        paths = [native_path(url.toLocalFile()) for url in urls if url.isLocalFile()]
+        if len(paths) != len(urls) or not all(path.lower().endswith(FIRMWARE_SUFFIXES) for path in paths):
+            return []
+        return paths
+
+    def _dropped_path(self, event) -> str | None:
+        paths = self._dropped_paths(event)
+        return paths[0] if len(paths) == 1 else None
 
     def _drops_on_memory(self, path: str) -> bool:
         return (
@@ -1841,10 +2384,11 @@ class MainWindow(QMainWindow):
         )
 
     def dragEnterEvent(self, event) -> None:  # noqa: N802
-        path = self._dropped_path(event)
-        if path:
+        paths = self._dropped_paths(event)
+        if paths:
             event.acceptProposedAction()
-            if not self._drops_on_memory(path) and not self._drops_on_rtt(path):
+            single = paths[0] if len(paths) == 1 else ""
+            if not single or (not self._drops_on_memory(single) and not self._drops_on_rtt(single)):
                 self.program.set_drag_active(True)
 
     def dragLeaveEvent(self, event) -> None:  # noqa: N802
@@ -1852,7 +2396,13 @@ class MainWindow(QMainWindow):
 
     def dropEvent(self, event) -> None:  # noqa: N802
         self.program.set_drag_active(False)
-        path = self._dropped_path(event)
+        paths = self._dropped_paths(event)
+        if len(paths) > 1:
+            self._navigate(0)
+            self._choose_images(paths)
+            event.acceptProposedAction()
+            return
+        path = paths[0] if paths else None
         if not path:
             return
         if self._drops_on_memory(path):
@@ -1889,6 +2439,8 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         self.inspector.wait(2000)
+        self.storage.wait(5000)
+        self.comparer.wait(5000)
         if self.rtt_window is not None:  # The terminal's window closes with the application.
             self._dock_rtt(False)
             self.rtt_window.close()

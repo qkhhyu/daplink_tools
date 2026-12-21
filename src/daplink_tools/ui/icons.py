@@ -62,6 +62,9 @@ PATHS = {
     "eye_off": '<path d="m3 3 18 18M10.6 5.1A10 10 0 0 1 12 5c7 0 10 7 10 7a17 17 0 0 1-3 4M6.6 6.6C3.8 8.4 2 12 2 12s3 7 10 7a9.6 9.6 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
     "hex": '<path d="M7 4 3 12l4 8M17 4l4 8-4 8"/><path d="m10 16 4-8"/>',
     "popout": '<path d="M14 3h7v7m0-7-9 9"/><path d="M19 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/>',
+    "archive": '<rect x="2.5" y="3.5" width="19" height="5" rx="1"/><path d="M4.5 8.5V19a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V8.5M10 12.5h4"/>',
+    "compare": '<circle cx="6" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7M11 18H8a2 2 0 0 1-2-2V9"/>',
+    "plus": '<path d="M12 5v14M5 12h14"/>',
     "dock": '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="m17 7-7 7m0-5v5h5"/>',
 }
 

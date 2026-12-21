@@ -26,9 +26,10 @@ def main() -> int:
     parser.add_argument("--theme", choices=["light", "dark", "both"], default="both")
     parser.add_argument(
         "--only",
-        choices=["all", "rtt", "probes"],
+        choices=["all", "rtt", "probes", "storage"],
         default="all",
-        help="capture only the RTT page, or only the probe list in the simulated probe scenarios",
+        help="capture only the RTT page, the probe list in the simulated probe scenarios, "
+        "or backups, comparisons and several images",
     )
     parser.add_argument("--native", action="store_true", help="render through the window system")
     args = parser.parse_args()
@@ -44,7 +45,7 @@ def main() -> int:
     from PySide6.QtGui import QPainter
     from PySide6.QtWidgets import QApplication
 
-    from daplink_tools.ui.main_window import MainWindow
+    from daplink_tools.ui.main_window import PAGES, MainWindow
     from daplink_tools.ui.pages import PlanDialog
 
     output = Path(args.output).resolve()
@@ -111,7 +112,7 @@ def main() -> int:
                 rtt._send()
                 pump(0.4)
 
-            window._navigate(4)
+            window._navigate(PAGES.index("rtt"))
             save("14-rtt-idle")
             window._rtt_start()
             wait(rtt_running)
@@ -222,7 +223,7 @@ def main() -> int:
             def connect_jlink(other) -> None:
                 box = other.connection.probe
                 box.setCurrentIndex(box.findData("jlink:801000001"))
-                other._navigate(3)
+                other._navigate(PAGES.index("device"))
                 other._connect_clicked()
                 wait(lambda: settled(other) and (other.connected or not other.device.banner.isHidden()))
 
@@ -250,6 +251,110 @@ def main() -> int:
             close(busy)
             window._set_theme(mode)
 
+        def settled() -> bool:
+            return idle() and not window.storage.busy and not window.comparer.busy
+
+        def storage_states() -> None:
+            """Backups, comparisons and several images, with files kept beside the previews."""
+            folder = output / "backups"
+            for item in folder.glob("*") if folder.is_dir() else ():
+                item.unlink()
+            backup, compare, program = window.backup, window.compare, window.program
+            backup.set_folder(str(folder))
+            if not window.connected:
+                window._connect_clicked()
+                wait(lambda: idle() and window.connected)
+
+            def back_up(note: str, regions: set[str], ranges=(), data_format: str = "ihex") -> None:
+                window._navigate(PAGES.index("backup"))
+                wait(settled)
+                for box, region in backup._region_checks:
+                    box.setChecked(region["name"] in regions)
+                backup.custom.clear()
+                for address, length in ranges:
+                    backup.custom.add_row(address, length)
+                backup.note.setText(note)
+                backup.format.setCurrentIndex(("ihex", "bin").index(data_format))
+
+            def write(address: str, data: str) -> None:
+                window.confirm_plan = lambda plan: True
+                window.memory.write_address.setText(address)
+                window.memory.source.setCurrentIndex(0)
+                window.memory.data.setPlainText(data)
+                window._write()
+                wait(idle)
+                window.memory.clear_banner()
+
+            back_up("升级前整片备份", {"RRAM", "UICR"}, data_format="bin")
+            save("40-backup-new")
+            window._backup()
+            wait(lambda: settled() and backup.loaded() is not None)
+            back_up("出厂校准数据", set(), [("0x0017C000", "0x1000")])
+            window._backup()
+            wait(lambda: settled() and len(backup.model.entries) == 2 and backup.loaded() is not None)
+            backup.scroll.ensureWidgetVisible(backup.restore_button)
+            save("41-backup-list")
+
+            # The settings record changes on the chip; the backup shows where.
+            write("0x0017C010", "63 68 61 6E 6E 65 6C 3D 32 35")
+            window._compare_backup()
+            wait(lambda: settled() and compare.result() is not None)
+            save("42-compare-diff")
+            compare.scroll.ensureWidgetVisible(compare.hex)
+            save("43-compare-diff-detail")
+            compare.scroll.verticalScrollBar().setValue(0)
+
+            def capture_restore(plan: dict) -> bool:
+                dialog = PlanDialog(plan, window._device, True, window)
+                dialog.show()
+                save("44-confirm-restore", dialog)
+                dialog.close()
+                return True
+
+            window._navigate(PAGES.index("backup"))
+            wait(lambda: settled() and backup.loaded() is not None)
+            window.confirm_plan = capture_restore
+            window._restore_backup()
+            wait(lambda: settled() and not backup.banner.isHidden())
+            save("45-backup-restored")
+
+            # Bootloader, application and settings, programmed together.
+            images = output / "images"
+            images.mkdir(exist_ok=True)
+            boot, app_bin, data = (
+                images / "bootloader.hex",
+                images / "application.bin",
+                images / "settings.hex",
+            )
+            for target, start, size in ((boot, 0x0, 0x8000), (data, 0x170000, 0x1000)):
+                part = IntelHex()
+                part.puts(start, bytes(range(256)) * (size // 256))
+                part.write_hex_file(str(target))
+            app_bin.write_bytes(bytes(range(255, -1, -1)) * 0x300)
+            window._navigate(0)
+            window._choose_images([str(boot), str(app_bin), str(data)])
+            program._image_rows[1]["base"].setText("0x00006000")  # Into the bootloader.
+            wait(lambda: window._image is not None)
+            save("46-program-overlap")
+            program._image_rows[1]["base"].setText("0x0000C000")
+            wait(lambda: window._image is not None and not window._image["overlaps"])
+            save("47-program-images")
+            window._flash()
+            wait(lambda: idle() and not program.result.isHidden())
+            save("48-program-images-done")
+
+            # A byte changed after programming: verifying points at it, and the comparison shows it.
+            write("0x0000C010", "EE")
+            window._navigate(0)
+            program.clear_banner()
+            window._verify()
+            wait(lambda: idle() and not program.result.isHidden())
+            save("49-verify-mismatch")
+            before = compare.result()
+            program.result.action_button.click()
+            wait(lambda: settled() and compare.result() is not before)
+            save("50-compare-verify")
+
         try:
             wait(lambda: idle() and window.connection.probe_count() == 2)
             if args.only == "rtt":
@@ -257,6 +362,9 @@ def main() -> int:
                 continue
             if args.only == "probes":
                 probe_states()
+                continue
+            if args.only == "storage":
+                storage_states()
                 continue
             window._recent = [str(path) for path in others]
             window.program.set_recent(window._recent)
@@ -311,7 +419,7 @@ def main() -> int:
             window._erase_range()
             wait(lambda: idle() and window.erase.banner.isHidden())
 
-            window._navigate(3)
+            window._navigate(PAGES.index("device"))
             save("09-device")
 
             window._navigate(0)
@@ -340,6 +448,7 @@ def main() -> int:
             window.resize(args.width, args.height)
             rtt_states()
             probe_states()
+            storage_states()
         except TimeoutError as exc:
             errors.append(f"{mode}: {exc}")
         finally:
