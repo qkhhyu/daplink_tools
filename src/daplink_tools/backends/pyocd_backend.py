@@ -23,6 +23,9 @@ NRF54L_REGION_NAMES = {0x00000000: "RRAM", 0x00FFD000: "UICR"}
 # Only an explicit report that another program holds the probe counts as busy; libusb says -6.
 BUSY_TEXT = ("resource busy", "already in use", "in use by another", "used by another")
 LIBUSB_ERROR_BUSY = -6
+# Debug Halting Control and Status Register (Armv7-M / Armv8-M) and the state bits pyOCD's get_state reads.
+DHCSR = 0xE000EDF0
+S_HALT, S_SLEEP, S_LOCKUP, S_RETIRE_ST, S_RESET_ST = 1 << 17, 1 << 18, 1 << 19, 1 << 24, 1 << 25
 
 
 def _align_up(value: int, alignment: int) -> int:
@@ -242,6 +245,7 @@ class PyOcdBackend:
                 "erase_all",
                 "control",
                 "rtt",
+                "watch",
                 *STORAGE_CAPABILITIES,
             ],
         }
@@ -264,6 +268,47 @@ class PyOcdBackend:
 
     def read(self, address: int, length: int) -> bytes:
         return bytes(self.target.read_memory_block8(address, length))
+
+    def sample(self, reads: list[tuple[int, int]]) -> tuple[str, list[bytes]]:
+        """CPU state at the start, then each read (docs/watch-api.md). DHCSR is queued, not read at once:
+        the first block read sends it in the same batch, one USB round trip fewer per sample.
+
+        A memory fault is reported as a ToolError (the address cannot be read), not as a lost
+        transport. Either way the exception carries ``read_index``, the read that failed.
+        """
+        from pyocd.core.exceptions import TransferFaultError
+
+        target = self.target
+        dhcsr = target.read_memory(DHCSR, 32, now=False)
+        data = []
+        for index, (address, length) in enumerate(reads):
+            try:
+                data.append(bytes(target.read_memory_block8(address, length)))
+            except TransferFaultError as exc:
+                fault = getattr(exc, "fault_address", None)
+                where = f"0x{fault:08X}" if isinstance(fault, int) else f"0x{address:08X} 起"
+                error = ToolError(f"总线错误（{where}）")
+                error.read_index = index
+                raise error from exc
+            except Exception as exc:
+                exc.read_index = index
+                raise
+        return self._cpu_state(dhcsr() if callable(dhcsr) else dhcsr), data
+
+    def _cpu_state(self, dhcsr: int) -> str:
+        """The names of ``info.state``, decided the way pyOCD's CortexM.get_state does."""
+        if dhcsr & S_RESET_ST:
+            # Sticky: it means "reset since DHCSR was last read". Reset now only if no instruction ran.
+            again = self.target.read32(DHCSR)
+            if again & S_RESET_ST and not again & S_RETIRE_ST:
+                return "RESET"
+        if dhcsr & S_LOCKUP:
+            return "LOCKUP"
+        if dhcsr & S_SLEEP:
+            return "SLEEPING"
+        if dhcsr & S_HALT:
+            return "HALTED"
+        return "RUNNING"
 
     def halt(self) -> None:
         self.target.halt()

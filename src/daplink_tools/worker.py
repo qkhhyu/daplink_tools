@@ -92,12 +92,12 @@ def main(argv: list[str] | None = None) -> int:
     threading.Thread(target=receive, name="request-reader", daemon=True).start()
     try:
         while True:
-            # Background capture and foreground operations share this owner thread. No second
-            # pyOCD session, polling thread, or simultaneous USB operation is created for RTT.
+            # Background capture, the variable watch and foreground operations share this owner thread.
+            # No second pyOCD session, polling thread, or simultaneous USB operation is created for them.
             try:
-                request, cancel = requests.get(timeout=service.rtt.wait_timeout())
+                request, cancel = requests.get(timeout=service.wait_timeout())
             except queue.Empty:
-                service.rtt.poll()
+                service.poll()
                 continue
             task_id, command = request["id"], request.get("command")
             if command == "shutdown":
@@ -149,7 +149,7 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         try:
             try:
-                service.rtt.shutdown()
+                service.shutdown()
             finally:
                 backend.disconnect()
         finally:

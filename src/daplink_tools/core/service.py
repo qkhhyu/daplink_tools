@@ -23,8 +23,11 @@ from .models import (
     number,
 )
 from .probes import DEFAULT_BACKEND, PROBE_SCHEMA
+from .sampler import WatchSampler
 
 MAX_READ_RANGES = 256
+# Commands that need the probe to themselves: RTT capture and the variable watch pause around them.
+PAUSING_COMMANDS = {"execute", "control", "read", "read_ranges", "verify", "prepare"}
 RUNNING_STATES = {"RUNNING", "SLEEPING"}  # States read_ranges(halt=true) pauses and resumes afterwards.
 EXECUTE_MESSAGES = {
     "program": "写入及逐字节读回校验通过",
@@ -54,6 +57,7 @@ class OperationService:
         self.backend = backend
         self._prepared: dict[str, PreparedOperation] = {}
         self.rtt = RttController(backend, emit)
+        self.watch = WatchSampler(backend, emit)
 
     def _require_connected(self) -> None:
         if not self.backend.connected:
@@ -406,13 +410,14 @@ class OperationService:
                 self._require_connected()
                 return self.rtt.send(params)
             raise ToolError(f"不支持的 RTT 命令：{command}")
+        if command.startswith("watch_"):
+            return self._watch(command, params)
         if command in {"connect", "disconnect"}:
             self.rtt.stop(command)
-        suspended = (
-            self.rtt.suspend_operation()
-            if command in {"execute", "control", "read", "read_ranges", "verify", "prepare"}
-            else False
-        )
+            self.watch.stop(command)
+        pausing = command in PAUSING_COMMANDS
+        suspended = self.rtt.suspend_operation() if pausing else False
+        watching = self.watch.suspend_operation() if pausing else False
         success = False
         try:
             result = self._dispatch(command, params, ctx)
@@ -420,6 +425,40 @@ class OperationService:
             return result
         finally:
             self.rtt.operation_finished(suspended, success)
+            self.watch.operation_finished(watching, success, command)
+
+    def _watch(self, command: str, params: dict) -> dict:
+        if command == "watch_start":
+            return self.watch.start(params)
+        if command == "watch_pause":
+            return self.watch.pause()
+        if command == "watch_resume":
+            return self.watch.resume()
+        if command == "watch_stop":
+            return self.watch.stop()
+        if command == "watch_status":
+            return self.watch.status()
+        raise ToolError(f"不支持的变量观察命令：{command}")
+
+    # --- the worker's idle loop: RTT capture and the variable watch, whichever is due first ---------
+
+    def wait_timeout(self) -> float | None:
+        due = [t for t in (self.rtt.wait_timeout(), self.watch.wait_timeout()) if t is not None]
+        return min(due) if due else None
+
+    def poll(self) -> None:
+        rtt, watch = self.rtt.wait_timeout(), self.watch.wait_timeout()
+        pollers = [self.rtt, self.watch]
+        if watch is not None and (rtt is None or watch < rtt):
+            pollers.reverse()
+        for poller in pollers:  # Each returns at once when it is not due.
+            poller.poll()
+
+    def shutdown(self) -> None:
+        try:
+            self.watch.shutdown()
+        finally:
+            self.rtt.shutdown()
 
     def _dispatch(self, command: str, params: dict, ctx: OperationContext) -> dict:
         if command == "discover":

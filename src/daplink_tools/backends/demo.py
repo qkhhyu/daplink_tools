@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import struct
 import time
 
@@ -31,6 +32,17 @@ DEMO_PROBES = {
 # A settings record on the last RRAM page, so backups and comparisons have something to show.
 DEMO_SETTINGS_ADDRESS = 0x0017C000
 DEMO_SETTINGS = b"SETTINGS\x01\x00\x34\x00" + b"node=demo-01;channel=17;interval=1000;".ljust(52, b"\x00")
+# The variables of examples/sample-firmware/sample.elf (docs/watch-api.md): its .data section as the startup
+# code leaves it in RAM; .bss (0x20000070–0x2000009F) stays zero. g_tick, g_temperature and g_samples then
+# change while the simulated CPU runs.
+SAMPLE_DATA_ADDRESS = 0x20000000
+SAMPLE_DATA = bytes.fromhex(
+    "0000000001000000580100000000ac41390054015601570158010000b0ff0000"
+    "0000a0c012000000000000000000000008000020000000000000000000403540"
+    "01000000010100000000000000000000000000000000e03fd6ffffffffffffff"
+    "0102030405060708090a0b0c0000ac41"
+)
+SAMPLE_TICK, SAMPLE_TEMPERATURE, SAMPLE_SAMPLES = 0x20000078, 0x2000006C, 0x2000007C
 SCENARIOS = {
     "mixed": "CMSIS-DAP 与 J-Link 各一台",
     "missing_sdk": "J-Link 软件库缺失，CMSIS-DAP 照常可用",
@@ -66,6 +78,13 @@ class DemoBackend:
             0x20000000: bytearray(0x40000),
         }
         self._memory[0][DEMO_SETTINGS_ADDRESS : DEMO_SETTINGS_ADDRESS + len(DEMO_SETTINGS)] = DEMO_SETTINGS
+        ram = self._memory[0x20000000]
+        ram[SAMPLE_DATA_ADDRESS - 0x20000000 : SAMPLE_DATA_ADDRESS - 0x20000000 + len(SAMPLE_DATA)] = (
+            SAMPLE_DATA
+        )
+        self._run_seconds = 0.0  # Time the simulated CPU has run since the last reset.
+        self._run_since = time.monotonic()
+        self._run_shown = -1
         self._rtt_boot = 0
         self._rtt_heartbeat = 0.0
         self._init_rtt()
@@ -108,7 +127,7 @@ class DemoBackend:
         self.config, self.connected = config, True
         self._probe = config.probe_type, serial, description
         if config.connect_mode != "attach":
-            self.state = "HALTED"
+            self.halt()
         return self.info()
 
     def disconnect(self) -> None:
@@ -144,6 +163,7 @@ class DemoBackend:
                 "erase_all",
                 "control",
                 "rtt",
+                "watch",
                 *STORAGE_CAPABILITIES,
             ],
         }
@@ -164,10 +184,41 @@ class DemoBackend:
         return [EraseUnit(addr, 4096, self._regions[0].name) for addr in range(first, address + length, 4096)]
 
     def read(self, address: int, length: int) -> bytes:
+        self._run()
         memory, offset = self._locate(address, length)
         return bytes(memory[offset : offset + length])
 
+    def sample(self, reads: list[tuple[int, int]]) -> tuple[str, list[bytes]]:
+        state, data = self.state, []
+        for index, (address, length) in enumerate(reads):
+            try:
+                data.append(self.read(address, length))
+            except Exception as exc:
+                exc.read_index = index
+                raise
+        return state, data
+
+    def _run(self) -> None:
+        """Advance the sample firmware's variables by the time the CPU has been running."""
+        now = time.monotonic()
+        if self.state == "RUNNING":
+            self._run_seconds += now - self._run_since
+        self._run_since = now
+        ms = int(self._run_seconds * 1000)
+        if ms == self._run_shown:
+            return
+        self._run_shown = ms
+        seconds = ms / 1000
+        step = ms // 100  # g_samples moves along by one every 100 ms.
+        wave = [round(1000 * math.sin(2 * math.pi * (step + i) / 16)) for i in range(16)]
+        self.write_ram(SAMPLE_TICK, struct.pack("<I", ms & 0xFFFFFFFF))
+        self.write_ram(
+            SAMPLE_TEMPERATURE, struct.pack("<f", 21.5 + 1.5 * math.sin(2 * math.pi * seconds / 30))
+        )
+        self.write_ram(SAMPLE_SAMPLES, struct.pack("<16h", *wave))
+
     def halt(self) -> None:
+        self._run()
         self.state = "HALTED"
 
     def program(self, segments: tuple[Segment, ...], preserve: bool, ctx: OperationContext) -> None:
@@ -203,8 +254,10 @@ class DemoBackend:
     def control(self, action: str, reset_type: str) -> dict:
         if action not in {"halt", "resume", "reset", "reset_halt"}:
             raise ToolError("未知目标控制操作")
+        self._run()
         self.state = "HALTED" if action in {"halt", "reset_halt"} else "RUNNING"
         if action in {"reset", "reset_halt"}:
+            self._run_seconds, self._run_shown = 0.0, -1
             self._init_rtt()
         return {"action": action, "state": self.state}
 

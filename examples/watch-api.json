@@ -1,0 +1,618 @@
+{
+  "description": "docs/watch-api.md 的样例。地址、类型、大小和初值取自 examples/sample-firmware/sample.elf（GCC 14.3，DWARF 5）；采样值是构造的；探针为虚构。数值一律为十进制整数，文档中的十六进制只为阅读方便。",
+  "status": "draft",
+  "firmware": {
+    "path": "examples/sample-firmware/sample.elf",
+    "size": 14132,
+    "sha256": "d9e9a6fe3b9b0ff13380d323b974e2a90f5ddf0f01695432b98f1f92122569c8"
+  },
+  "elf_summary": {
+    "name": "sample.elf",
+    "size": 14132,
+    "sha256": "d9e9a6fe3b9b0ff13380d323b974e2a90f5ddf0f01695432b98f1f92122569c8",
+    "machine": "ARM",
+    "class": 32,
+    "endian": "little",
+    "entry": 231,
+    "dwarf": {"version": 5, "units": 1},
+    "lines": true,
+    "cfi": true,
+    "symbols": {"functions": 13, "objects": 12},
+    "variables": 12,
+    "stage": "full"
+  },
+  "search": {
+    "query": "calls",
+    "result": [
+      {
+        "name": "app_step::calls",
+        "kind": "variable",
+        "address": 536871028,
+        "size": 4,
+        "type": "uint32_t",
+        "scope": "function",
+        "file": "sample.c",
+        "line": 94
+      },
+      {
+        "name": "sensor_update::calls",
+        "kind": "variable",
+        "address": 536871024,
+        "size": 4,
+        "type": "uint32_t",
+        "scope": "function",
+        "file": "sample.c",
+        "line": 84
+      }
+    ]
+  },
+  "resolve": [
+    {
+      "expression": "g_tick",
+      "result": {
+        "expression": "g_tick",
+        "address": 536871032,
+        "size": 4,
+        "type": {"kind": "u32", "name": "uint32_t", "size": 4},
+        "endian": "little",
+        "source": {
+          "kind": "dwarf",
+          "variable": "g_tick",
+          "file": "sample.c",
+          "line": 46,
+          "elf_sha256": "d9e9a6fe3b9b0ff13380d323b974e2a90f5ddf0f01695432b98f1f92122569c8"
+        }
+      },
+      "initial": 0
+    },
+    {
+      "expression": "g_temperature",
+      "result": {
+        "expression": "g_temperature",
+        "address": 536871020,
+        "size": 4,
+        "type": {"kind": "f32", "name": "float", "size": 4},
+        "endian": "little",
+        "source": {
+          "kind": "dwarf",
+          "variable": "g_temperature",
+          "file": "sample.c",
+          "line": 47,
+          "elf_sha256": "d9e9a6fe3b9b0ff13380d323b974e2a90f5ddf0f01695432b98f1f92122569c8"
+        }
+      },
+      "initial": 21.5
+    },
+    {
+      "expression": "g_state.mode",
+      "result": {
+        "expression": "g_state.mode",
+        "address": 536870916,
+        "size": 1,
+        "type": {
+          "kind": "enum",
+          "name": "run_mode_t",
+          "size": 1,
+          "signed": false,
+          "values": {"0": "MODE_IDLE", "1": "MODE_MEASURE", "2": "MODE_SEND", "127": "MODE_ERROR"}
+        },
+        "endian": "little",
+        "source": {
+          "kind": "dwarf",
+          "variable": "g_state",
+          "file": "sample.c",
+          "line": 54,
+          "elf_sha256": "d9e9a6fe3b9b0ff13380d323b974e2a90f5ddf0f01695432b98f1f92122569c8"
+        }
+      },
+      "initial": {"value": 1, "name": "MODE_MEASURE"}
+    },
+    {
+      "expression": "g_state.sensors[1].celsius",
+      "result": {
+        "expression": "g_state.sensors[1].celsius",
+        "address": 536870944,
+        "size": 4,
+        "type": {"kind": "f32", "name": "float", "size": 4},
+        "endian": "little",
+        "source": {
+          "kind": "dwarf",
+          "variable": "g_state",
+          "file": "sample.c",
+          "line": 54,
+          "elf_sha256": "d9e9a6fe3b9b0ff13380d323b974e2a90f5ddf0f01695432b98f1f92122569c8"
+        }
+      },
+      "initial": -5.0
+    },
+    {
+      "expression": "g_state.sensors[0].valid",
+      "result": {
+        "expression": "g_state.sensors[0].valid",
+        "address": 536870928,
+        "size": 1,
+        "type": {"kind": "u8", "name": "uint8_t", "size": 1},
+        "endian": "little",
+        "source": {
+          "kind": "dwarf",
+          "variable": "g_state",
+          "file": "sample.c",
+          "line": 54,
+          "elf_sha256": "d9e9a6fe3b9b0ff13380d323b974e2a90f5ddf0f01695432b98f1f92122569c8"
+        },
+        "bits": {"offset": 3, "size": 1}
+      },
+      "initial": 1
+    },
+    {
+      "expression": "g_state.sensors[0].gain",
+      "result": {
+        "expression": "g_state.sensors[0].gain",
+        "address": 536870928,
+        "size": 1,
+        "type": {"kind": "u8", "name": "uint8_t", "size": 1},
+        "endian": "little",
+        "source": {
+          "kind": "dwarf",
+          "variable": "g_state",
+          "file": "sample.c",
+          "line": 54,
+          "elf_sha256": "d9e9a6fe3b9b0ff13380d323b974e2a90f5ddf0f01695432b98f1f92122569c8"
+        },
+        "bits": {"offset": 4, "size": 4}
+      },
+      "initial": 3
+    },
+    {
+      "expression": "g_state.sensors[0].history",
+      "result": {
+        "expression": "g_state.sensors[0].history",
+        "address": 536870930,
+        "size": 8,
+        "type": {"kind": "array", "count": 4, "size": 8, "element": {"kind": "u16", "name": "uint16_t", "size": 2}},
+        "endian": "little",
+        "source": {
+          "kind": "dwarf",
+          "variable": "g_state",
+          "file": "sample.c",
+          "line": 54,
+          "elf_sha256": "d9e9a6fe3b9b0ff13380d323b974e2a90f5ddf0f01695432b98f1f92122569c8"
+        }
+      },
+      "initial": [340, 342, 343, 344]
+    },
+    {
+      "expression": "g_state.active",
+      "result": {
+        "expression": "g_state.active",
+        "address": 536870960,
+        "size": 4,
+        "type": {"kind": "pointer", "name": "struct sensor *", "size": 4},
+        "endian": "little",
+        "source": {
+          "kind": "dwarf",
+          "variable": "g_state",
+          "file": "sample.c",
+          "line": 54,
+          "elf_sha256": "d9e9a6fe3b9b0ff13380d323b974e2a90f5ddf0f01695432b98f1f92122569c8"
+        }
+      },
+      "initial": 536870920
+    },
+    {
+      "expression": "g_state.average",
+      "result": {
+        "expression": "g_state.average",
+        "address": 536870968,
+        "size": 8,
+        "type": {"kind": "f64", "name": "double", "size": 8},
+        "endian": "little",
+        "source": {
+          "kind": "dwarf",
+          "variable": "g_state",
+          "file": "sample.c",
+          "line": 54,
+          "elf_sha256": "d9e9a6fe3b9b0ff13380d323b974e2a90f5ddf0f01695432b98f1f92122569c8"
+        }
+      },
+      "initial": 21.25
+    },
+    {
+      "expression": "g_state.flags.bytes[1]",
+      "result": {
+        "expression": "g_state.flags.bytes[1]",
+        "address": 536870981,
+        "size": 1,
+        "type": {"kind": "u8", "name": "uint8_t", "size": 1},
+        "endian": "little",
+        "source": {
+          "kind": "dwarf",
+          "variable": "g_state",
+          "file": "sample.c",
+          "line": 54,
+          "elf_sha256": "d9e9a6fe3b9b0ff13380d323b974e2a90f5ddf0f01695432b98f1f92122569c8"
+        }
+      },
+      "initial": 1
+    },
+    {
+      "expression": "g_state.stats.failed",
+      "result": {
+        "expression": "g_state.stats.failed",
+        "address": 536870986,
+        "size": 2,
+        "type": {"kind": "u16", "name": "uint16_t", "size": 2},
+        "endian": "little",
+        "source": {
+          "kind": "dwarf",
+          "variable": "g_state",
+          "file": "sample.c",
+          "line": 54,
+          "elf_sha256": "d9e9a6fe3b9b0ff13380d323b974e2a90f5ddf0f01695432b98f1f92122569c8"
+        }
+      },
+      "initial": 0
+    },
+    {
+      "expression": "g_samples",
+      "result": {
+        "expression": "g_samples",
+        "address": 536871036,
+        "size": 32,
+        "type": {"kind": "array", "count": 16, "size": 32, "element": {"kind": "i16", "name": "int16_t", "size": 2}},
+        "endian": "little",
+        "source": {
+          "kind": "dwarf",
+          "variable": "g_samples",
+          "file": "sample.c",
+          "line": 48,
+          "elf_sha256": "d9e9a6fe3b9b0ff13380d323b974e2a90f5ddf0f01695432b98f1f92122569c8"
+        }
+      },
+      "initial": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    },
+    {
+      "expression": "g_matrix[2][3]",
+      "result": {
+        "expression": "g_matrix[2][3]",
+        "address": 536871019,
+        "size": 1,
+        "type": {"kind": "u8", "name": "uint8_t", "size": 1},
+        "endian": "little",
+        "source": {
+          "kind": "dwarf",
+          "variable": "g_matrix",
+          "file": "sample.c",
+          "line": 49,
+          "elf_sha256": "d9e9a6fe3b9b0ff13380d323b974e2a90f5ddf0f01695432b98f1f92122569c8"
+        }
+      },
+      "initial": 12
+    },
+    {
+      "expression": "g_offset",
+      "result": {
+        "expression": "g_offset",
+        "address": 536871000,
+        "size": 8,
+        "type": {"kind": "i64", "name": "int64_t", "size": 8},
+        "endian": "little",
+        "source": {
+          "kind": "dwarf",
+          "variable": "g_offset",
+          "file": "sample.c",
+          "line": 50,
+          "elf_sha256": "d9e9a6fe3b9b0ff13380d323b974e2a90f5ddf0f01695432b98f1f92122569c8"
+        }
+      },
+      "initial": -42
+    },
+    {
+      "expression": "g_version",
+      "result": {
+        "expression": "g_version",
+        "address": 236,
+        "size": 6,
+        "type": {"kind": "array", "count": 6, "size": 6, "element": {"kind": "char", "name": "char", "size": 1}},
+        "endian": "little",
+        "source": {
+          "kind": "dwarf",
+          "variable": "g_version",
+          "file": "sample.c",
+          "line": 52,
+          "elf_sha256": "d9e9a6fe3b9b0ff13380d323b974e2a90f5ddf0f01695432b98f1f92122569c8"
+        }
+      },
+      "initial": "1.4.2"
+    },
+    {
+      "expression": "app_step::calls",
+      "result": {
+        "expression": "app_step::calls",
+        "address": 536871028,
+        "size": 4,
+        "type": {"kind": "u32", "name": "uint32_t", "size": 4},
+        "endian": "little",
+        "source": {
+          "kind": "dwarf",
+          "variable": "app_step::calls",
+          "file": "sample.c",
+          "line": 94,
+          "elf_sha256": "d9e9a6fe3b9b0ff13380d323b974e2a90f5ddf0f01695432b98f1f92122569c8"
+        }
+      },
+      "initial": 0
+    },
+    {
+      "expression": "sensor_update::calls",
+      "result": {
+        "expression": "sensor_update::calls",
+        "address": 536871024,
+        "size": 4,
+        "type": {"kind": "u32", "name": "uint32_t", "size": 4},
+        "endian": "little",
+        "source": {
+          "kind": "dwarf",
+          "variable": "sensor_update::calls",
+          "file": "sample.c",
+          "line": 84,
+          "elf_sha256": "d9e9a6fe3b9b0ff13380d323b974e2a90f5ddf0f01695432b98f1f92122569c8"
+        }
+      },
+      "initial": 0
+    }
+  ],
+  "resolve_errors": [
+    {"expression": "g_state.missing", "code": "EXPRESSION_INVALID", "message": "g_state 没有成员 missing"},
+    {"expression": "g_samples[16]", "code": "EXPRESSION_INVALID", "message": "下标 16 超出范围（0–15）"},
+    {
+      "expression": "g_state.active->raw",
+      "code": "EXPRESSION_INVALID",
+      "message": "不支持指针解引用（->、*）：可以观察 g_state.active 本身，或按地址添加"
+    },
+    {"expression": "g_nothing", "code": "SYMBOL_NOT_FOUND", "message": "找不到变量 g_nothing"},
+    {
+      "expression": "calls",
+      "code": "SYMBOL_AMBIGUOUS",
+      "message": "calls 有 2 个：app_step::calls、sensor_update::calls，请写明所在函数",
+      "details": {"candidates": ["app_step::calls", "sensor_update::calls"]}
+    },
+    {
+      "expression": "main::divisor",
+      "code": "EXPRESSION_INVALID",
+      "message": "main::divisor 是局部变量，没有固定地址，不能观察"
+    }
+  ],
+  "manual_item": {
+    "expression": "0x20000078",
+    "address": 536871032,
+    "size": 4,
+    "type": {"kind": "u32", "name": "u32", "size": 4},
+    "endian": "little",
+    "source": {"kind": "manual"}
+  },
+  "watch_start": {
+    "request": {
+      "interval_ms": 100,
+      "ranges": [
+        {"address": "0x20000078", "length": 4},
+        {"address": "0x2000006C", "length": 4},
+        {"address": "0x20000004", "length": 1},
+        {"address": "0x20000010", "length": 1},
+        {"address": "0x2000007C", "length": 32}
+      ]
+    },
+    "result": {
+      "stream_id": "watch-1",
+      "state": "running",
+      "reason": "started",
+      "interval_ms": 100,
+      "ranges": 5,
+      "bytes": 42,
+      "samples": 1,
+      "missed": 0,
+      "started": "2026-12-21T10:30:00.000+08:00",
+      "last_t": 0.0,
+      "reads": [{"address": 536870916, "length": 16}, {"address": 536871020, "length": 48}]
+    },
+    "items": ["g_tick", "g_temperature", "g_state.mode", "g_state.sensors[0].valid", "g_samples"]
+  },
+  "watch_data": {
+    "event": "watch_data",
+    "stream_id": "watch-1",
+    "missed": 0,
+    "samples": [
+      {
+        "seq": 0,
+        "t": 0.0,
+        "span_ms": 1.4,
+        "cpu": "RUNNING",
+        "data": "6AMAAAAArEEBOWr/j/+0/9n//v8jAEgAbQCSAIv/sP/V//r/HwBEAGkA"
+      },
+      {
+        "seq": 1,
+        "t": 0.1003,
+        "span_ms": 1.3,
+        "cpu": "RUNNING",
+        "data": "TAQAANnOrEEBOY//tP/Z//7/IwBIAG0AkgCL/7D/1f/6/x8ARABpAI4A"
+      },
+      {
+        "seq": 2,
+        "t": 0.2001,
+        "span_ms": 1.5,
+        "cpu": "RUNNING",
+        "data": "sAQAAI2XrUEBObT/2f/+/yMASABtAJIAi/+w/9X/+v8fAEQAaQCOAIf/"
+      }
+    ]
+  },
+  "decoded": [
+    {
+      "seq": 0,
+      "values": {
+        "g_tick": 1000,
+        "g_temperature": 21.5,
+        "g_state.mode": {"value": 1, "name": "MODE_MEASURE"},
+        "g_state.sensors[0].valid": 1,
+        "g_samples": [-150, -113, -76, -39, -2, 35, 72, 109, 146, -117, -80, -43, -6, 31, 68, 105]
+      }
+    },
+    {
+      "seq": 1,
+      "values": {
+        "g_tick": 1100,
+        "g_temperature": 21.60099983215332,
+        "g_state.mode": {"value": 1, "name": "MODE_MEASURE"},
+        "g_state.sensors[0].valid": 1,
+        "g_samples": [-113, -76, -39, -2, 35, 72, 109, 146, -117, -80, -43, -6, 31, 68, 105, 142]
+      }
+    },
+    {
+      "seq": 2,
+      "values": {
+        "g_tick": 1200,
+        "g_temperature": 21.698999404907227,
+        "g_state.mode": {"value": 1, "name": "MODE_MEASURE"},
+        "g_state.sensors[0].valid": 1,
+        "g_samples": [-76, -39, -2, 35, 72, 109, 146, -117, -80, -43, -6, 31, 68, 105, 142, -121]
+      }
+    }
+  ],
+  "watch_state": [
+    {"event": "watch_state", "stream_id": "watch-1", "state": "paused", "reason": "operation", "interval_ms": 100, "ranges": 5, "bytes": 42, "samples": 3, "missed": 0, "started": "2026-12-21T10:30:00.000+08:00", "last_t": 0.2001, "connected": true},
+    {"event": "watch_state", "stream_id": "watch-1", "state": "running", "reason": "operation_complete", "interval_ms": 100, "ranges": 5, "bytes": 42, "samples": 3, "missed": 0, "started": "2026-12-21T10:30:00.000+08:00", "last_t": 0.2001, "connected": true},
+    {"event": "watch_state", "stream_id": "watch-1", "state": "paused", "reason": "target_written", "interval_ms": 100, "ranges": 5, "bytes": 42, "samples": 3, "missed": 0, "started": "2026-12-21T10:30:00.000+08:00", "last_t": 0.2001, "connected": true},
+    {"event": "watch_state", "stream_id": "watch-1", "state": "waiting", "reason": "transport_lost", "interval_ms": 100, "ranges": 5, "bytes": 42, "samples": 3, "missed": 0, "started": "2026-12-21T10:30:00.000+08:00", "last_t": 0.2001, "error": "探针通信中断", "connected": false},
+    {"event": "watch_state", "stream_id": "watch-1", "state": "running", "reason": "reconnected", "interval_ms": 100, "ranges": 5, "bytes": 42, "samples": 3, "missed": 0, "started": "2026-12-21T10:30:00.000+08:00", "last_t": 0.2001, "connected": true},
+    {"event": "watch_state", "stream_id": "watch-1", "state": "error", "reason": "read_failed", "interval_ms": 100, "ranges": 5, "bytes": 42, "samples": 3, "missed": 0, "started": "2026-12-21T10:30:00.000+08:00", "last_t": 0.2001, "error": "读取 0x20000004（16 字节）失败：传输错误", "details": {"address": 536870916, "length": 16}, "connected": true},
+    {"event": "watch_state", "stream_id": "watch-1", "state": "stopped", "reason": "user", "interval_ms": 100, "ranges": 5, "bytes": 42, "samples": 3, "missed": 0, "started": "2026-12-21T10:30:00.000+08:00", "last_t": 0.2001, "connected": true}
+  ],
+  "watch_status": {
+    "stream_id": "watch-1",
+    "state": "running",
+    "reason": "",
+    "interval_ms": 100,
+    "ranges": 5,
+    "bytes": 42,
+    "samples": 3,
+    "missed": 0,
+    "started": "2026-12-21T10:30:00.000+08:00",
+    "last_t": 0.2001
+  },
+  "record": {
+    "stem": "watch-20261221-103000",
+    "csv": "seq,time_s,wall_time,cpu,span_ms,g_tick,g_temperature,g_state.mode,g_state.sensors[0].valid,g_samples[0],g_samples[1],g_samples[2],g_samples[3],g_samples[4],g_samples[5],g_samples[6],g_samples[7],g_samples[8],g_samples[9],g_samples[10],g_samples[11],g_samples[12],g_samples[13],g_samples[14],g_samples[15]\r\n0,0.0000,2026-12-21T10:30:00.000+08:00,RUNNING,1.4,1000,21.5,1,1,-150,-113,-76,-39,-2,35,72,109,146,-117,-80,-43,-6,31,68,105\r\n1,0.1003,2026-12-21T10:30:00.100+08:00,RUNNING,1.3,1100,21.60099983215332,1,1,-113,-76,-39,-2,35,72,109,146,-117,-80,-43,-6,31,68,105,142\r\n2,0.2001,2026-12-21T10:30:00.200+08:00,RUNNING,1.5,1200,21.698999404907227,1,1,-76,-39,-2,35,72,109,146,-117,-80,-43,-6,31,68,105,142,-121\r\n",
+    "metadata": {
+      "format": "daplink-tools/watch-record",
+      "version": 1,
+      "created": "2026-12-21T10:30:00.000+08:00",
+      "tool": "daplink-tools 0.1.0",
+      "csv": "watch-20261221-103000.csv",
+      "elf": {"name": "sample.elf", "sha256": "d9e9a6fe3b9b0ff13380d323b974e2a90f5ddf0f01695432b98f1f92122569c8"},
+      "target": "nrf54l",
+      "probe": {"backend": "pyocd", "probe_type": "cmsisdap", "probe_id": "DEMO-CMSIS-DAP-001"},
+      "interval_ms": 100,
+      "items": [
+        {
+          "expression": "g_tick",
+          "columns": ["g_tick"],
+          "address": 536871032,
+          "size": 4,
+          "type": {"kind": "u32", "name": "uint32_t", "size": 4},
+          "endian": "little",
+          "source": {
+            "kind": "dwarf",
+            "variable": "g_tick",
+            "file": "sample.c",
+            "line": 46,
+            "elf_sha256": "d9e9a6fe3b9b0ff13380d323b974e2a90f5ddf0f01695432b98f1f92122569c8"
+          }
+        },
+        {
+          "expression": "g_temperature",
+          "columns": ["g_temperature"],
+          "address": 536871020,
+          "size": 4,
+          "type": {"kind": "f32", "name": "float", "size": 4},
+          "endian": "little",
+          "source": {
+            "kind": "dwarf",
+            "variable": "g_temperature",
+            "file": "sample.c",
+            "line": 47,
+            "elf_sha256": "d9e9a6fe3b9b0ff13380d323b974e2a90f5ddf0f01695432b98f1f92122569c8"
+          }
+        },
+        {
+          "expression": "g_state.mode",
+          "columns": ["g_state.mode"],
+          "address": 536870916,
+          "size": 1,
+          "type": {
+            "kind": "enum",
+            "name": "run_mode_t",
+            "size": 1,
+            "signed": false,
+            "values": {"0": "MODE_IDLE", "1": "MODE_MEASURE", "2": "MODE_SEND", "127": "MODE_ERROR"}
+          },
+          "endian": "little",
+          "source": {
+            "kind": "dwarf",
+            "variable": "g_state",
+            "file": "sample.c",
+            "line": 54,
+            "elf_sha256": "d9e9a6fe3b9b0ff13380d323b974e2a90f5ddf0f01695432b98f1f92122569c8"
+          }
+        },
+        {
+          "expression": "g_state.sensors[0].valid",
+          "columns": ["g_state.sensors[0].valid"],
+          "address": 536870928,
+          "size": 1,
+          "type": {"kind": "u8", "name": "uint8_t", "size": 1},
+          "endian": "little",
+          "source": {
+            "kind": "dwarf",
+            "variable": "g_state",
+            "file": "sample.c",
+            "line": 54,
+            "elf_sha256": "d9e9a6fe3b9b0ff13380d323b974e2a90f5ddf0f01695432b98f1f92122569c8"
+          },
+          "bits": {"offset": 3, "size": 1}
+        },
+        {
+          "expression": "g_samples",
+          "columns": [
+            "g_samples[0]",
+            "g_samples[1]",
+            "g_samples[2]",
+            "g_samples[3]",
+            "g_samples[4]",
+            "g_samples[5]",
+            "g_samples[6]",
+            "g_samples[7]",
+            "g_samples[8]",
+            "g_samples[9]",
+            "g_samples[10]",
+            "g_samples[11]",
+            "g_samples[12]",
+            "g_samples[13]",
+            "g_samples[14]",
+            "g_samples[15]"
+          ],
+          "address": 536871036,
+          "size": 32,
+          "type": {"kind": "array", "count": 16, "size": 32, "element": {"kind": "i16", "name": "int16_t", "size": 2}},
+          "endian": "little",
+          "source": {
+            "kind": "dwarf",
+            "variable": "g_samples",
+            "file": "sample.c",
+            "line": 48,
+            "elf_sha256": "d9e9a6fe3b9b0ff13380d323b974e2a90f5ddf0f01695432b98f1f92122569c8"
+          }
+        }
+      ],
+      "closed": {"samples": 3, "missed": 0, "duration_s": 0.2001, "reason": "user"}
+    }
+  }
+}
