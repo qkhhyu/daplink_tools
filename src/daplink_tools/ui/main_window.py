@@ -5,7 +5,8 @@ none is known), runs one or more worker commands, and ends with a result on the 
 started it. Routine failures are shown inline; only destructive plans open a dialog.
 
 RTT capture lives in the worker and reports through events, so it never holds a flow. Bytes to
-send queue here and go out one ``rtt_send`` at a time while no flow needs the worker.
+send queue here and go out one ``rtt_send`` at a time while no flow needs the worker. The variable
+watch does the same: its commands are short flows, its samples arrive as ``watch_*`` events.
 """
 
 from __future__ import annotations
@@ -88,9 +89,10 @@ from .pages import (
 from .probe_model import parse_discovery
 from .rtt_page import ELF_SUFFIXES, RttPage, RttPlaceholder, RttWindow, locate_text
 from .tasks import Tasks
+from .watch_page import WatchPage
 from .widgets import Console, LinkPill, Pill, button, human_size, native_path, range_text, vline
 
-PAGES = ("program", "memory", "erase", "backup", "compare", "device", "rtt")
+PAGES = ("program", "memory", "erase", "backup", "compare", "device", "rtt", "watch")
 OLD_PAGES = ("program", "memory", "erase", "device", "rtt")  # Settings saved the page as an index here.
 NAVIGATION = (
     ("烧录", "download"),
@@ -100,6 +102,7 @@ NAVIGATION = (
     ("比对", "compare"),
     ("设备", "device"),
     ("RTT", "terminal"),
+    ("变量", "chart"),
 )
 MAX_READ_RANGES = 256
 THEME_MODES = (("system", "跟随系统", "monitor"), ("light", "浅色", "sun"), ("dark", "深色", "moon"))
@@ -119,6 +122,10 @@ PHASES = {
     "rtt_resume": "恢复 RTT 采集…",
     "rtt_record": "更改日志保存…",
     "read_ranges": "读取中…",
+    "watch_start": "开始采样…",
+    "watch_pause": "暂停采样…",
+    "watch_resume": "继续采样…",
+    "watch_stop": "停止采样…",
 }
 PREPARE_PHASES = {"program": "检查固件…", "write": "检查写入范围…", "restore": "检查备份…"}
 EXECUTE_PHASES = {
@@ -152,6 +159,10 @@ FAILURES = {
     "rtt_resume": "恢复采集失败",
     "rtt_send": "RTT 发送失败",
     "rtt_record": "无法更改日志保存",
+    "watch_start": "无法开始采样",
+    "watch_pause": "暂停采样失败",
+    "watch_resume": "无法继续采样",
+    "watch_stop": "停止采样失败",
 }
 # Titles for the error codes of docs/probe-api.md; the message below the title stays the worker's.
 PROBE_FAILURES = {
@@ -171,6 +182,18 @@ RTT_PILLS = {
     "paused": ("RTT 已暂停", "warning"),
     "disconnected": ("RTT 等待重连", "warning"),
     "error": ("RTT 出错", "danger"),
+}
+WATCH_PILLS = {
+    "running": ("变量采样中", "success"),
+    "paused": ("变量采样暂停", "warning"),
+    "waiting": ("采样等待重连", "warning"),
+    "error": ("变量采样出错", "danger"),
+}
+WATCH_DONE = {
+    "watch_start": "已开始采样",
+    "watch_pause": "采样已暂停",
+    "watch_resume": "已继续采样",
+    "watch_stop": "采样已停止",
 }
 RTT_DONE = {
     "rtt_start": "已开始采集",
@@ -400,6 +423,7 @@ class MainWindow(QMainWindow):
         self.rtt_slot.addWidget(self.rtt)
         self.rtt_slot.addWidget(self.rtt_placeholder)
         self.rtt_window: RttWindow | None = None
+        self.variables = WatchPage()
         for page in (
             self.program,
             self.memory,
@@ -408,6 +432,7 @@ class MainWindow(QMainWindow):
             self.compare,
             self.device,
             self.rtt_slot,
+            self.variables,
         ):
             self.pages.addWidget(page)
         self.console_panel = self._build_console()
@@ -543,6 +568,11 @@ class MainWindow(QMainWindow):
         self.rtt_pill.clicked.connect(self._show_rtt)
         self.rtt_pill.hide()
         layout.addWidget(self.rtt_pill)
+        self.watch_pill = LinkPill()
+        self.watch_pill.setToolTip("变量采样在后台进行，点击打开变量页")
+        self.watch_pill.clicked.connect(lambda: self._navigate(PAGES.index("watch")))
+        self.watch_pill.hide()
+        layout.addWidget(self.watch_pill)
         layout.addStretch(1)
         self.task_label = QLabel()
         self.task_label.setObjectName("statusTask")
@@ -629,8 +659,15 @@ class MainWindow(QMainWindow):
         )
         self.rtt_placeholder.show_requested.connect(self._raise_rtt_window)
         self.rtt_placeholder.dock_requested.connect(lambda: self._dock_rtt(True))
+        rtt.elf.textChanged.connect(self.variables.set_rtt_elf)
+        variables = self.variables
+        variables.start_requested.connect(self._watch_start)
+        variables.pause_requested.connect(lambda: self._watch_command("watch_pause"))
+        variables.resume_requested.connect(lambda: self._watch_command("watch_resume"))
+        variables.stop_requested.connect(lambda: self._watch_command("watch_stop"))
         client = self.client
         client.rtt_event.connect(self._rtt_event)
+        client.watch_event.connect(self._watch_event)
         client.ready_changed.connect(self._ready_changed)
         client.busy_changed.connect(self._busy_changed)
         client.connection_changed.connect(self._connection_changed)
@@ -682,6 +719,7 @@ class MainWindow(QMainWindow):
                 self.memory.table.viewport().update()
                 self.backup.refresh_colors()
                 self.compare.refresh_colors()
+                self.variables.refresh_colors()
         finally:
             self._applying_theme = False
 
@@ -788,6 +826,7 @@ class MainWindow(QMainWindow):
             "compare": self.compare,
             "device": self.device,
             "rtt": self.rtt,
+            "watch": self.variables,
         }[origin]
 
     def _toggle_console(self) -> None:
@@ -884,6 +923,8 @@ class MainWindow(QMainWindow):
         )
         self.rtt.set_keep_allowed(idle)
         self.rtt.target_button.setEnabled(controls)
+        self.variables.set_supported(capabilities is None or "watch" in capabilities)
+        self.variables.set_actions(start=allowed("watch"), control=idle)
         self.load_action.setEnabled(free and not connected)
         self._refresh_status()
         self._update_task_area()
@@ -1051,7 +1092,8 @@ class MainWindow(QMainWindow):
             return
         if self._flow is not None and self._flow.attach and params["connect_mode"] != "attach":
             params["connect_mode"] = "attach"
-            self._append_log("INFO", "RTT 采集以附加方式连接：不复位、不暂停目标（连接设置不变）")
+            what = "变量采样" if self._flow.kind == "watch_start" else "RTT 采集"
+            self._append_log("INFO", f"{what}以附加方式连接：不复位、不暂停目标（连接设置不变）")
         self._submit("connect", params)
 
     def _submit(self, command: str, params: dict | None = None) -> bool:
@@ -1103,8 +1145,8 @@ class MainWindow(QMainWindow):
             self._with_connection(lambda: self._submit("prepare", params))
 
     def _flash_shortcut(self) -> None:
-        if self._current_page() == "rtt" and self.program.program_button.isEnabled():
-            self._flash()  # Stay on the terminal to watch the new firmware start.
+        if self._current_page() in ("rtt", "watch") and self.program.program_button.isEnabled():
+            self._flash()  # Stay on the terminal or the variables to watch the new firmware start.
             return
         self._navigate(0)
         self._flash()
@@ -1451,6 +1493,8 @@ class MainWindow(QMainWindow):
             self._drop_sends("后端已停止")
             self.rtt.worker_stopped()
             self._update_rtt_pill()
+            self.variables.worker_stopped()
+            self._update_watch_pill()
             if self._deferred is not None:
                 self._deferred = None
                 self._finish("error", "后端已停止", "命令没有执行。可以在状态栏重启后端后重试。")
@@ -1470,6 +1514,7 @@ class MainWindow(QMainWindow):
             self.device.show_disconnected()
             self._apply_known_regions()
             self.rtt.set_target(False, "")
+            self.variables.set_device({})
         self._update_enabled()
 
     def _progress(self, phase: str, value: int) -> None:
@@ -1499,6 +1544,8 @@ class MainWindow(QMainWindow):
             handler(data)
         elif command in RTT_DONE:
             self._on_rtt_command(command, data)
+        elif command in WATCH_DONE:
+            self._on_watch_command(command, data)
         self._update_enabled()
 
     def _on_discover(self, data: dict) -> None:
@@ -1696,6 +1743,8 @@ class MainWindow(QMainWindow):
             self._set_state("状态待确认")
         if command == "rtt_record":
             self.rtt.keep_done()  # The switch goes back to what the files are.
+        if command == "watch_start":
+            self.variables.start_failed()
         self._append_log("WARNING" if cancelled else "ERROR", message)
         if command == "rtt_send":
             self._rtt_send_failed(message)
@@ -1933,6 +1982,65 @@ class MainWindow(QMainWindow):
     def _rtt_cancel_sends(self) -> None:
         self._drop_sends("已取消发送")
 
+    # --- variable watch -----------------------------------------------------------------------
+
+    def _watch_start(self) -> None:
+        page = self.variables
+        if not page.start_button.isEnabled():
+            return
+        try:
+            params = page.start_params()
+        except ToolError as exc:
+            page.show_banner("error", "无法开始采样", str(exc))
+            return
+        flow = self._start_flow("watch_start", "watch")
+        if flow:
+            flow.attach = True  # Watching must not reset or halt firmware that is already running.
+            self._with_connection(lambda: self._submit("watch_start", params))
+        else:
+            page.start_failed()
+
+    def _watch_command(self, command: str) -> None:
+        if self._start_flow(command, "watch"):
+            self._submit(command)
+
+    def _on_watch_command(self, command: str, data: dict) -> None:
+        self.variables.apply_status(data)
+        if command == "watch_start":
+            reads = data.get("reads") or []
+            self._append_log(
+                "INFO",
+                f"开始变量采样：{data.get('ranges', 0)} 项，{data.get('bytes', 0)} 字节，"
+                f"周期 {data.get('interval_ms', '')} ms，每次 {len(reads)} 段读取",
+            )
+        elif command == "watch_stop":
+            self._append_log("INFO", f"变量采样已停止：共 {int(data.get('samples', 0)):,} 个采样")
+        self._update_watch_pill()
+        self._finish(done=WATCH_DONE[command])
+
+    def _watch_event(self, event: dict) -> None:
+        if event.get("event") == "watch_state":
+            if event.get("state") == "waiting" and event.get("connected") is False and self.connected:
+                # The worker dropped the session on a transport error; keep the connection bar truthful.
+                self._connection_changed(False)
+                self._append_log("WARNING", f"变量采样发现探针连接中断：{event.get('error', '')}")
+                self._refresh_status()
+            elif event.get("state") == "error":
+                self._append_log("ERROR", f"变量采样读取失败：{event.get('error', '')}")
+        self.variables.handle_event(event)
+        if event.get("event") == "watch_state":
+            self._update_watch_pill()
+            self._update_enabled()
+
+    def _update_watch_pill(self) -> None:
+        page = self.variables
+        text, level = WATCH_PILLS.get(page.snapshot.get("state", ""), ("", "neutral"))
+        if page.active and text:
+            self.watch_pill.set_state(text, level)
+            self.watch_pill.show()
+        else:
+            self.watch_pill.hide()
+
     # --- device data --------------------------------------------------------------------------
 
     def _set_device(self, info: dict) -> None:
@@ -1944,6 +2052,7 @@ class MainWindow(QMainWindow):
         self._apply_regions(regions)
         self.device.show_info(info)
         self.rtt.set_target(True, info.get("state", ""))
+        self.variables.set_device(info)
 
     def _set_state(self, state: str) -> None:
         if self.connected and self._device:
@@ -1953,7 +2062,7 @@ class MainWindow(QMainWindow):
             self._refresh_status()
 
     def _apply_regions(self, regions: list) -> None:
-        for page in (self.program, self.memory, self.erase, self.backup):
+        for page in (self.program, self.memory, self.erase, self.backup, self.variables):
             page.set_regions(regions)
 
     def _apply_known_regions(self) -> None:
@@ -2037,6 +2146,7 @@ class MainWindow(QMainWindow):
         self._inspect_timer.stop()
         self.program.set_images(entries)
         self.rtt.set_program_file(entries[0]["path"] if entries else "")
+        self.variables.set_program_file(entries[0]["path"] if entries else "")
         self._image = None
         self._inspect_token = -1
         self._file_signature = None
@@ -2198,6 +2308,7 @@ class MainWindow(QMainWindow):
             "erase": {"address": self.erase.address.text(), "length": self.erase.length.text()},
             "backup": self.backup.config_data(),
             "rtt": self.rtt.config_data(),
+            "watch": self.variables.config_data(),
         }
 
     def _apply_profile(self, data: dict) -> None:
@@ -2207,6 +2318,7 @@ class MainWindow(QMainWindow):
         erase = data.get("erase") or {}
         self.connection.apply_config(connection)
         self.rtt.apply_config(data.get("rtt"))  # Absent in profiles saved before the RTT page.
+        self.variables.apply_config(data.get("watch"))  # Absent before the variable page.
         self.program.base.setText(str(program.get("base_address", "0x00000000")))
         self.program.preserve.setChecked(bool(program.get("preserve", True)))
         self.program.run_after.setChecked(bool(program.get("run_after", True)))
@@ -2272,6 +2384,7 @@ class MainWindow(QMainWindow):
         if ui.get("memory_mode") in (0, 1):
             self.memory.mode.setCurrentIndex(ui["memory_mode"])
         self.rtt.apply_view(ui.get("rtt"))
+        self.variables.apply_view(ui.get("watch"))
         window = ui.get("rtt_window")
         if isinstance(window, dict):
             if isinstance(window.get("geometry"), str):
@@ -2297,6 +2410,7 @@ class MainWindow(QMainWindow):
             "rtt_window": self._rtt_window_data(),
             "backup_folder": self.backup.folder(),
             "compare": self.compare.config_data(),
+            "watch": self.variables.view_data(),
         }
         return data
 
@@ -2383,12 +2497,20 @@ class MainWindow(QMainWindow):
             and not self.rtt.snapshot.get("enabled")
         )
 
+    def _drops_on_variables(self, path: str) -> bool:
+        """An ELF dropped on the variable page names its variables."""
+        return self._current_page() == "watch" and path.lower().endswith(ELF_SUFFIXES)
+
     def dragEnterEvent(self, event) -> None:  # noqa: N802
         paths = self._dropped_paths(event)
         if paths:
             event.acceptProposedAction()
             single = paths[0] if len(paths) == 1 else ""
-            if not single or (not self._drops_on_memory(single) and not self._drops_on_rtt(single)):
+            if not single or not (
+                self._drops_on_memory(single)
+                or self._drops_on_rtt(single)
+                or self._drops_on_variables(single)
+            ):
                 self.program.set_drag_active(True)
 
     def dragLeaveEvent(self, event) -> None:  # noqa: N802
@@ -2411,6 +2533,8 @@ class MainWindow(QMainWindow):
             self.rtt.set_elf(path)
             if self.rtt_detached:  # Dropped on the placeholder: show where it went.
                 self._raise_rtt_window()
+        elif self._drops_on_variables(path):
+            self.variables.set_elf(path)
         else:
             self._navigate(0)
             self._choose_firmware(path)
@@ -2432,6 +2556,7 @@ class MainWindow(QMainWindow):
         while self._lane and self.client.busy and deadline.elapsed() < 2000:
             self.client.process.waitForReadyRead(100)
         self._save_settings()
+        self.variables.shutdown()  # Its record ends here; the worker stops the watch on shutdown.
         if not self.client.shutdown():
             self._closing = False
             self._sync_pending()
@@ -2441,6 +2566,7 @@ class MainWindow(QMainWindow):
         self.inspector.wait(2000)
         self.storage.wait(5000)
         self.comparer.wait(5000)
+        self.variables.wait(5000)
         if self.rtt_window is not None:  # The terminal's window closes with the application.
             self._dock_rtt(False)
             self.rtt_window.close()

@@ -23,3 +23,8 @@ def default_record_dir() -> Path:
 def default_backup_dir() -> Path:
     """Memory backups (docs/storage-api.md); beside the RTT logs, created on the first backup."""
     return tool_root() / "backups"
+
+
+def default_watch_dir() -> Path:
+    """Variable watch records (docs/watch-api.md#记录); created when the first record starts."""
+    return tool_root() / "watch"

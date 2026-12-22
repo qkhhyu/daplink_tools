@@ -66,6 +66,7 @@ PATHS = {
     "compare": '<circle cx="6" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7M11 18H8a2 2 0 0 1-2-2V9"/>',
     "plus": '<path d="M12 5v14M5 12h14"/>',
     "dock": '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="m17 7-7 7m0-5v5h5"/>',
+    "chart": '<path d="M3.5 3.5v17h17"/><path d="m7.5 15 3.5-4.5 3 3 5-6.5"/>',
 }
 
 SIZES = (16, 20, 24, 32, 40, 48, 64)

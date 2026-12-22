@@ -26,10 +26,10 @@ def main() -> int:
     parser.add_argument("--theme", choices=["light", "dark", "both"], default="both")
     parser.add_argument(
         "--only",
-        choices=["all", "rtt", "probes", "storage"],
+        choices=["all", "rtt", "probes", "storage", "watch"],
         default="all",
         help="capture only the RTT page, the probe list in the simulated probe scenarios, "
-        "or backups, comparisons and several images",
+        "backups, comparisons and several images, or the variable page",
     )
     parser.add_argument("--native", action="store_true", help="render through the window system")
     args = parser.parse_args()
@@ -41,12 +41,13 @@ def main() -> int:
             )
 
     from intelhex import IntelHex
-    from PySide6.QtCore import QEventLoop, QStandardPaths
+    from PySide6.QtCore import QEventLoop, QStandardPaths, Qt
     from PySide6.QtGui import QPainter
     from PySide6.QtWidgets import QApplication
 
     from daplink_tools.ui.main_window import PAGES, MainWindow
     from daplink_tools.ui.pages import PlanDialog
+    from daplink_tools.ui.watch_page import PLOT
 
     output = Path(args.output).resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -88,6 +89,7 @@ def main() -> int:
         window = MainWindow(demo=True, settings_path=str(settings))
         window._set_theme(mode)
         window.rtt.record_dir.setText(str(output / "rtt-logs"))  # Capture logs stay with the previews.
+        window.variables.set_record_dir(str(output / "watch"))  # So do variable records.
         window.resize(args.width, args.height)
         window.show()
 
@@ -355,6 +357,61 @@ def main() -> int:
             wait(lambda: settled() and compare.result() is not before)
             save("50-compare-verify")
 
+        def watch_states() -> None:
+            """The variable page on the sample firmware's variables, which the demo backend runs."""
+            page = window.variables
+            elf = Path(__file__).resolve().parents[1] / "examples" / "sample-firmware" / "sample.elf"
+            window._navigate(PAGES.index("watch"))
+            save("60-watch-empty")
+            page.set_elf(str(elf))
+            wait(lambda: page.elf is not None and page._elf_note == "")
+            for expression in (
+                "g_tick",
+                "g_temperature",
+                "g_samples",
+                "g_state.mode",
+                "g_state.sensors[0].raw",
+                "g_state.sensors[0].celsius",
+                "g_state.average",
+                "app_step::calls",
+            ):
+                page.add_expression(expression)
+            model = page.model
+            for row in model.rows:
+                if row.name in ("g_temperature", "g_state.sensors[0].celsius"):
+                    index = model.index(model.position(row.uid), PLOT)
+                    model.setData(index, 2, Qt.ItemDataRole.CheckStateRole)
+            page.table.scrollToTop()
+            save("61-watch-items")
+            page.window_combo.setCurrentIndex(page.window_combo.findData(10.0))
+            page.record_button.setChecked(True)
+            window._watch_start()
+            wait(lambda: idle() and page.snapshot.get("state") == "running")
+            pump(6.0)  # Six seconds of curves.
+            page.table.scrollToTop()
+            save("62-watch-sampling")
+            page.show_wave(next(row.uid for row in model.rows if row.name == "g_samples"))
+            pump(0.6)
+            save("63-watch-wave")
+            page.mode.setCurrentIndex(0)
+
+            # F5 on the variable page flashes and stays; the unchanged ELF lets sampling go on.
+            window._choose_firmware(str(firmware))
+            wait(lambda: window._image is not None and window.program.program_button.isEnabled())
+            window._navigate(PAGES.index("watch"))
+            window._flash_shortcut()
+            wait(lambda: idle() and page.banner.action_button.text() == "继续采样", timeout=60.0)
+            save("64-watch-flashed")
+            page.banner.action_button.click()
+            wait(lambda: idle() and page.snapshot.get("state") == "running")
+            window.resize(window.minimumSize())
+            pump(1.0)
+            save("65-watch-minimum-size")
+            window.resize(args.width, args.height)
+            window._watch_command("watch_stop")
+            wait(lambda: idle() and page.snapshot.get("state") == "stopped")
+            pump(0.4)
+
         try:
             wait(lambda: idle() and window.connection.probe_count() == 2)
             if args.only == "rtt":
@@ -365,6 +422,9 @@ def main() -> int:
                 continue
             if args.only == "storage":
                 storage_states()
+                continue
+            if args.only == "watch":
+                watch_states()
                 continue
             window._recent = [str(path) for path in others]
             window.program.set_recent(window._recent)
@@ -449,6 +509,7 @@ def main() -> int:
             rtt_states()
             probe_states()
             storage_states()
+            watch_states()
         except TimeoutError as exc:
             errors.append(f"{mode}: {exc}")
         finally:

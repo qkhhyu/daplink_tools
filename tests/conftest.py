@@ -21,6 +21,14 @@ def backup_dir(tmp_path, monkeypatch):
     return folder
 
 
+@pytest.fixture(autouse=True)
+def watch_dir(tmp_path, monkeypatch):
+    """Keep variable records made by GUI tests in tmp_path instead of the tool installation."""
+    folder = tmp_path / "watch"
+    monkeypatch.setattr("daplink_tools.ui.watch_page.default_watch_dir", lambda: folder)
+    return folder
+
+
 @pytest.fixture
 def context():
     return OperationContext()

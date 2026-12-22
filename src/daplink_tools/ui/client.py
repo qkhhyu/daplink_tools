@@ -32,6 +32,7 @@ class WorkerClient(QObject):
     log = Signal(str, str)
     progress = Signal(str, int)
     rtt_event = Signal(dict)
+    watch_event = Signal(dict)
 
     def __init__(self, demo: bool = False, parent=None, scenario: str = ""):
         super().__init__(parent)
@@ -101,6 +102,8 @@ class WorkerClient(QObject):
         if isinstance(kind, str) and kind.startswith("rtt_"):
             # Persistent stream events are independent of the active finite command ID.
             self.rtt_event.emit(event)
+        elif isinstance(kind, str) and kind.startswith("watch_"):
+            self.watch_event.emit(event)
         elif kind == "ready":
             if event.get("protocol") != 1:
                 self.log.emit("ERROR", "工作进程协议版本不匹配")

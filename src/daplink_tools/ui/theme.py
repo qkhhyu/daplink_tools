@@ -412,7 +412,17 @@ QPushButton[variant="toggle"]:disabled { background: transparent; color: $text_m
 QPushButton[variant="toggle"]:checked:disabled { background: $surface_alt; color: $text_muted; }
 QPushButton[variant="toggle"][iconOnly="true"] { padding: 6px; }
 QLineEdit#rttInput { font-family: $mono_font; }
-QWidget#rttSettingsBody { background: transparent; }
+QWidget#rttSettingsBody, QWidget#watchPanelBody { background: transparent; }
+QSplitter#watchSplit::handle { background: transparent; }
+QSplitter#watchSplit::handle:vertical { height: 14px; }
+QListView#watchCompleter {
+    background: $surface; color: $text; border: 1px solid $border_strong; padding: 4px; outline: none;
+}
+QListView#watchCompleter::item { min-height: 24px; padding: 0 8px; border-radius: 6px; }
+QListView#watchCompleter::item:selected { background: $accent_soft; color: $text; }
+QTableView::indicator { width: 14px; height: 14px; border-radius: 4px; border: 1px solid $border_strong; background: $surface; }
+QTableView::indicator:hover { border-color: $accent; }
+QTableView::indicator:checked { background: $accent; border-color: $accent; image: url($check); }
 QLabel[role="section"] { font-size: 12px; font-weight: 600; color: $text; }
 
 /* Menus and popovers */
