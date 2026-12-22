@@ -8,6 +8,8 @@
 
 三个概念独立：backend 是功能执行后端（本期仅 `pyocd`）；probe_type 是该后端使用的探针驱动（本期 `cmsisdap` / `jlink`）；probe_id 是驱动报告的原始完整序列号。
 
+F6 起增加 `openocd` 后端：探针描述新增 `backends`（可以连接它的后端）和 `held_by`，`drivers` 增加 OpenOCD 的状态，连接时 backend 从 `backends` 中选择，probe_type、probe_id 仍来自描述。字段见下文[发现](#发现)和 [调试服务接口](debug-api.md#身份与发现)。
+
 连接身份为 `(backend, probe_type, probe_id)`。发现描述中的 `id` 是供 UI 使用的 opaque key，例如 `jlink:123456789`，不能截断、大小写折叠、按前缀模糊匹配，也不能从显示文字反向解析配置。UI 从选中描述的独立字段组装连接参数。即使原始序列号本身含冒号，也只把它作为完整字符串处理。
 
 原配置的 `probe_id` 继续表示原始完整序列号，不改变含义。ConnectionConfig 在现有字段后追加 `backend="pyocd"`、`probe_type="cmsisdap"`；缺省只表示旧 CMSIS-DAP 配置。发现多个同类型相同完整序列号时拒绝连接，报告 `PROBE_ID_AMBIGUOUS`，不能取第一个。不同驱动相同序列号是两台独立设备。
@@ -49,6 +51,14 @@ RTT 重连保存完整 ConnectionConfig，继续固定同一身份并强制 atta
 驱动状态对象包含 `backend`、`probe_type`、`state`、`code`、`message`。state 为 `available`、`missing_dependency`、`load_failed` 或 `unsupported`；SDK 正常但无探针时仍为 available，probes 中没有该类型。SDK 缺失不是“没有接探针”。占用如果在枚举时可确认，可返回不可连接的描述；否则由 connect 返回错误。
 
 同驱动重复序列号可在发现时合并为一个 `connectable=false`、`unavailable_code="PROBE_ID_AMBIGUOUS"` 的描述，并在 message 说明重复；connect 必须再次验证唯一性，不能仅依赖枚举结果。
+
+F6 起（见 [调试服务接口](debug-api.md#身份与发现)），worker 的发现结果另有：
+
+- `drivers` 末尾多一项 OpenOCD 驱动：`backend` 为 `openocd`、`probe_type` 为 `cmsisdap`，另带 `version`（检测到的版本文字，没有时为 null）和 `executable`（实际使用的程序路径）；模拟时另有 `simulated: true`。`discover` 可带 `{"openocd": {"executable": …}}` 指定程序位置，留空时自动查找。
+- 每个探针描述带 `backends`：可以用来连接它的后端，如 `["pyocd", "openocd"]`；OpenOCD 可用时 CMSIS-DAP 探针才有 `openocd`。
+- 工具自己的 OpenOCD 正持有的探针带 `held_by: "openocd"`，并且不因被占用而标为不可连接；pyOCD 此时枚举不到它（Windows 上 CMSIS-DAP v2 的独占）时，仍按上次的描述列出。
+
+旧界面忽略这些字段即可；连接请求的 `backend` 为 `openocd` 时才使用 OpenOCD。
 
 ## 连接请求
 

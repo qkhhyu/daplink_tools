@@ -1,0 +1,542 @@
+{
+  "description": "docs/debug-api.md 的样例。OpenOCD 的位置、版本和 Tcl 收发取自开发机上的 OpenOCD 0.12.0（sysprogs 构建，不接探针，noinit 运行）；连接之后的内容按约定构造，待实机核对。时间为 UTC。",
+  "status": "draft",
+  "ownership": {
+    "allowed_when_gdb": [
+      "gdb_status",
+      "gdb_stop",
+      "disconnect",
+      "discover",
+      "inspect",
+      "rtt_status",
+      "rtt_stop",
+      "rtt_record",
+      "watch_status",
+      "watch_stop",
+      "serial_*",
+      "openocd_command（仅 OpenOCD 后端）"
+    ],
+    "refused_example": {
+      "event": "error",
+      "command": "execute",
+      "message": "GDB 服务正在使用目标，请先停止 GDB 服务",
+      "type": "ToolError",
+      "cancelled": false,
+      "connected": true,
+      "code": "TARGET_OWNED_BY_GDB",
+      "details": {
+        "command": "execute"
+      }
+    }
+  },
+  "gdb_start": {
+    "request": {
+      "port": 3333,
+      "local_only": true
+    },
+    "result": {
+      "state": "listening",
+      "backend": "pyocd",
+      "port": 3333,
+      "address": "127.0.0.1",
+      "clients": [],
+      "sessions": 0,
+      "started_at": "2026-12-22T03:02:11.420+00:00",
+      "reason": "user",
+      "error": "",
+      "owner": "gdb",
+      "time": "2026-12-22T03:02:11.420+00:00"
+    },
+    "errors": [
+      {
+        "event": "error",
+        "command": "gdb_start",
+        "code": "TARGET_IN_USE",
+        "message": "RTT 采集或变量采样正在进行，请先停止",
+        "details": {
+          "rtt": "running",
+          "watch": "stopped"
+        }
+      },
+      {
+        "event": "error",
+        "command": "gdb_start",
+        "code": "GDB_PORT_IN_USE",
+        "message": "端口 3333 已被占用",
+        "details": {
+          "port": 3333
+        }
+      },
+      {
+        "event": "error",
+        "command": "gdb_start",
+        "code": "GDB_UNSUPPORTED",
+        "message": "OpenOCD 后端只能监听本机",
+        "details": {
+          "backend": "openocd",
+          "reason": "local_only"
+        }
+      }
+    ]
+  },
+  "gdb_state_sequence": [
+    {
+      "event": "gdb_state",
+      "state": "listening",
+      "backend": "pyocd",
+      "port": 3333,
+      "address": "127.0.0.1",
+      "clients": [],
+      "sessions": 0,
+      "started_at": "2026-12-22T03:02:11.420+00:00",
+      "reason": "user",
+      "error": "",
+      "owner": "gdb",
+      "time": "2026-12-22T03:02:11.420+00:00"
+    },
+    {
+      "event": "gdb_state",
+      "state": "attached",
+      "backend": "pyocd",
+      "port": 3333,
+      "address": "127.0.0.1",
+      "clients": [
+        {
+          "peer": "127.0.0.1:53122",
+          "since": "2026-12-22T03:02:30.008+00:00"
+        }
+      ],
+      "sessions": 1,
+      "started_at": "2026-12-22T03:02:11.420+00:00",
+      "reason": "client_attached",
+      "error": "",
+      "owner": "gdb",
+      "time": "2026-12-22T03:02:30.010+00:00"
+    },
+    {
+      "event": "gdb_state",
+      "state": "listening",
+      "backend": "pyocd",
+      "port": 3333,
+      "address": "127.0.0.1",
+      "clients": [],
+      "sessions": 1,
+      "started_at": "2026-12-22T03:02:11.420+00:00",
+      "reason": "client_detached",
+      "error": "",
+      "owner": "gdb",
+      "time": "2026-12-22T03:05:41.233+00:00"
+    },
+    {
+      "event": "gdb_state",
+      "state": "stopped",
+      "backend": "pyocd",
+      "port": 3333,
+      "address": "127.0.0.1",
+      "clients": [],
+      "sessions": 1,
+      "started_at": "2026-12-22T03:02:11.420+00:00",
+      "reason": "user",
+      "error": "",
+      "owner": "tool",
+      "time": "2026-12-22T03:06:02.500+00:00"
+    }
+  ],
+  "gdb_stop": {
+    "result": {
+      "state": "stopped",
+      "backend": "pyocd",
+      "port": 3333,
+      "address": "127.0.0.1",
+      "clients": [],
+      "sessions": 1,
+      "started_at": "2026-12-22T03:02:11.420+00:00",
+      "reason": "user",
+      "error": "",
+      "owner": "tool",
+      "time": "2026-12-22T03:06:02.500+00:00",
+      "target_state": "RUNNING"
+    }
+  },
+  "client_hints": {
+    "gdb": [
+      "arm-none-eabi-gdb build/zephyr/zephyr.elf",
+      "(gdb) target extended-remote localhost:3333"
+    ],
+    "cortex_debug": {
+      "name": "DAPLink Tools GDB",
+      "type": "cortex-debug",
+      "request": "attach",
+      "servertype": "external",
+      "gdbTarget": "localhost:3333",
+      "executable": "${workspaceFolder}/build/zephyr/zephyr.elf",
+      "gdbPath": "arm-none-eabi-gdb"
+    },
+    "cortex_debug_note": "attach 不经 GDB 重新烧录；需要 GDB 烧录时改为 launch。"
+  },
+  "discover": {
+    "request": {
+      "openocd": {
+        "executable": ""
+      }
+    },
+    "result": {
+      "probe_schema": 2,
+      "backend": "pyocd",
+      "probes": [
+        {
+          "id": "cmsisdap:LCKFB-V1.0.2-139738014532225438713979620560",
+          "backend": "pyocd",
+          "backends": [
+            "pyocd",
+            "openocd"
+          ],
+          "probe_type": "cmsisdap",
+          "serial_number": "LCKFB-V1.0.2-139738014532225438713979620560",
+          "description": "LCKFB DAPLink CMSIS-DAP"
+        }
+      ],
+      "drivers": [
+        {
+          "backend": "pyocd",
+          "probe_type": "cmsisdap",
+          "state": "available",
+          "code": null,
+          "message": ""
+        },
+        {
+          "backend": "pyocd",
+          "probe_type": "jlink",
+          "state": "available",
+          "code": null,
+          "message": ""
+        },
+        {
+          "backend": "openocd",
+          "probe_type": "cmsisdap",
+          "state": "available",
+          "code": null,
+          "message": "",
+          "version": "0.12.0",
+          "executable": "C:\\Program Files\\OpenOCD-20260121-0.12.0\\bin\\openocd.exe"
+        }
+      ],
+      "targets": [
+        "nrf54l"
+      ]
+    },
+    "result_note": "探针描述只列出与本期有关的字段，其余与 examples/probe-api-v2.json 相同；targets 从略。",
+    "held_probe": {
+      "id": "cmsisdap:LCKFB-V1.0.2-139738014532225438713979620560",
+      "backend": "pyocd",
+      "backends": [
+        "pyocd",
+        "openocd"
+      ],
+      "probe_type": "cmsisdap",
+      "serial_number": "LCKFB-V1.0.2-139738014532225438713979620560",
+      "held_by": "openocd"
+    },
+    "missing_openocd": {
+      "backend": "openocd",
+      "probe_type": "cmsisdap",
+      "state": "missing_dependency",
+      "code": "PROBE_DRIVER_UNAVAILABLE",
+      "message": "找不到 OpenOCD 程序",
+      "version": null,
+      "executable": ""
+    }
+  },
+  "openocd_connect": {
+    "request": {
+      "probe_id": "LCKFB-V1.0.2-139738014532225438713979620560",
+      "target": "nrf54l",
+      "frequency": 4000000,
+      "connect_mode": "attach",
+      "reset_type": "default",
+      "pack": "",
+      "backend": "openocd",
+      "probe_type": "cmsisdap",
+      "openocd": {
+        "executable": "C:\\Program Files\\OpenOCD-20260121-0.12.0\\bin\\openocd.exe",
+        "interface": "interface/cmsis-dap.cfg",
+        "target_config": "",
+        "commands": [],
+        "startup_timeout_ms": 10000
+      }
+    },
+    "command_line": [
+      "C:\\Program Files\\OpenOCD-20260121-0.12.0\\bin\\openocd.exe",
+      "-s",
+      "C:\\Program Files\\OpenOCD-20260121-0.12.0\\share\\openocd\\scripts",
+      "-f",
+      "interface/cmsis-dap.cfg",
+      "-c",
+      "adapter serial LCKFB-V1.0.2-139738014532225438713979620560",
+      "-c",
+      "adapter speed 4000",
+      "-f",
+      "target/nordic/nrf54l.cfg",
+      "-c",
+      "bindto 127.0.0.1",
+      "-c",
+      "tcl port 63414",
+      "-c",
+      "telnet port disabled",
+      "-c",
+      "gdb port disabled",
+      "-c",
+      "init"
+    ],
+    "command_line_note": "tcl port 为本次启动选到的本机空闲端口；gdb_start 后以附加方式重启，gdb port 改为 3333。",
+    "info": {
+      "backend": "OpenOCD 0.12.0",
+      "backend_id": "openocd",
+      "target": "nrf54l",
+      "probe_type": "cmsisdap",
+      "probe_id": "LCKFB-V1.0.2-139738014532225438713979620560",
+      "probe_key": "cmsisdap:LCKFB-V1.0.2-139738014532225438713979620560",
+      "probe": "LCKFB DAPLink CMSIS-DAP",
+      "frequency": 4000000,
+      "actual_frequency": null,
+      "transport_capabilities": [
+        "swd"
+      ],
+      "connect_mode": "attach",
+      "reset_type": "default",
+      "state": "RUNNING",
+      "regions": "<与 pyOCD 的 nrf54l 目标定义相同>",
+      "capabilities": [
+        "read",
+        "write",
+        "control",
+        "rtt",
+        "watch",
+        "core_snapshot",
+        "read_mmio",
+        "backup",
+        "compare",
+        "gdb",
+        "console"
+      ],
+      "svd": null,
+      "openocd": {
+        "executable": "C:\\Program Files\\OpenOCD-20260121-0.12.0\\bin\\openocd.exe",
+        "version": "0.12.0",
+        "pid": 41260,
+        "tcl_port": 63414,
+        "gdb_port": null,
+        "interface": "interface/cmsis-dap.cfg",
+        "target_config": "target/nordic/nrf54l.cfg",
+        "flash_banks": [],
+        "commands": {
+          "read": "read_memory",
+          "write": "write_memory",
+          "registers": "get_reg"
+        }
+      }
+    },
+    "info_note": "nrf54l.cfg 没有 flash bank，所以没有 program、verify、erase_range、erase_all、restore、multi_image。commands 中的命令名待实机核对，不可用时为 mdw / mww / reg。"
+  },
+  "openocd_state_sequence": [
+    {
+      "event": "openocd_state",
+      "state": "starting",
+      "pid": 41260,
+      "version": "0.12.0",
+      "executable": "C:\\Program Files\\OpenOCD-20260121-0.12.0\\bin\\openocd.exe",
+      "tcl_port": 63414,
+      "gdb_port": null,
+      "exit_code": null,
+      "reason": "connect",
+      "output": [],
+      "time": "2026-12-22T03:10:00.100+00:00"
+    },
+    {
+      "event": "openocd_state",
+      "state": "running",
+      "pid": 41260,
+      "version": "0.12.0",
+      "executable": "C:\\Program Files\\OpenOCD-20260121-0.12.0\\bin\\openocd.exe",
+      "tcl_port": 63414,
+      "gdb_port": null,
+      "exit_code": null,
+      "reason": "ready",
+      "output": [],
+      "time": "2026-12-22T03:10:00.640+00:00"
+    },
+    {
+      "event": "openocd_state",
+      "state": "exited",
+      "pid": 41260,
+      "version": "0.12.0",
+      "executable": "C:\\Program Files\\OpenOCD-20260121-0.12.0\\bin\\openocd.exe",
+      "tcl_port": 63414,
+      "gdb_port": null,
+      "exit_code": 1,
+      "reason": "process_exit",
+      "output": [
+        "Error: <OpenOCD 退出前的最后几行输出>"
+      ],
+      "time": "2026-12-22T03:24:51.002+00:00"
+    }
+  ],
+  "openocd_output": {
+    "event": "openocd_output",
+    "lines": [
+      {
+        "time": "2026-12-22T03:10:00.401+00:00",
+        "text": "Info : Listening on port 63414 for tcl connections"
+      },
+      {
+        "time": "2026-12-22T03:10:00.402+00:00",
+        "text": "Info : telnet server disabled"
+      },
+      {
+        "time": "2026-12-22T03:12:30.010+00:00",
+        "text": "Info : accepting 'gdb' connection on tcp/3333"
+      },
+      {
+        "time": "2026-12-22T03:15:41.230+00:00",
+        "text": "Info : dropped 'gdb' connection"
+      }
+    ],
+    "dropped": 0
+  },
+  "openocd_output_note": "前两行与开发机上 OpenOCD 0.12.0 的实际输出相同；gdb 两行的文字待实机核对。",
+  "openocd_start_failed": {
+    "event": "error",
+    "command": "connect",
+    "code": "PROBE_NOT_FOUND",
+    "message": "OpenOCD 找不到指定序列号的 CMSIS-DAP 探针",
+    "details": {
+      "backend": "openocd",
+      "probe_type": "cmsisdap",
+      "probe_id": "LCKFB-V1.0.2-139738014532225438713979620560",
+      "exit_code": 1,
+      "output": [
+        "Error: unable to find a matching CMSIS-DAP device"
+      ]
+    },
+    "note": "输出文字待实机核对；无法归类时为 OPENOCD_START_FAILED。"
+  },
+  "openocd_command": {
+    "request": {
+      "command": "flash banks"
+    },
+    "result": {
+      "command": "flash banks",
+      "code": 0,
+      "output": "",
+      "elapsed_ms": 2
+    },
+    "error_result": {
+      "command": "read_memory 0 32 1",
+      "code": 1,
+      "output": "invalid command name \"read_memory\"",
+      "elapsed_ms": 1
+    },
+    "error_result_note": "取自不接探针（noinit）时的实际输出；目标相关的命令在初始化后才注册。"
+  },
+  "tcl_exchange_verified": [
+    {
+      "send": "version\u001a",
+      "receive": "Open On-Chip Debugger 0.12.0 (2026-01-21) [https://github.com/sysprogs/openocd]\u001a"
+    },
+    {
+      "send": "capture {flash banks}\u001a",
+      "receive": "\u001a"
+    },
+    {
+      "send": "gdb port\u001a",
+      "receive": "disabled\u001a"
+    },
+    {
+      "send": "capture {adapter serial}\u001a",
+      "receive": "adapter serial serial_string\u001a"
+    }
+  ],
+  "tcl_exchange_note": "2026-12-22 在开发机上以 noinit 运行 OpenOCD 0.12.0 得到；'gdb port' 的帮助注明 configuration command，只能在初始化前设置。",
+  "capabilities": {
+    "pyocd": [
+      "program",
+      "verify",
+      "read",
+      "write",
+      "erase_range",
+      "erase_all",
+      "control",
+      "rtt",
+      "watch",
+      "core_snapshot",
+      "read_mmio",
+      "backup",
+      "restore",
+      "compare",
+      "multi_image",
+      "gdb"
+    ],
+    "openocd_nrf54l": [
+      "read",
+      "write",
+      "control",
+      "rtt",
+      "watch",
+      "core_snapshot",
+      "read_mmio",
+      "backup",
+      "compare",
+      "gdb",
+      "console"
+    ],
+    "openocd_with_flash_bank": [
+      "program",
+      "verify",
+      "read",
+      "write",
+      "erase_range",
+      "erase_all",
+      "control",
+      "rtt",
+      "watch",
+      "core_snapshot",
+      "read_mmio",
+      "backup",
+      "restore",
+      "compare",
+      "multi_image",
+      "gdb",
+      "console"
+    ]
+  },
+  "errors": [
+    {
+      "event": "error",
+      "command": "connect",
+      "code": "OPENOCD_CONFIG_INVALID",
+      "message": "OpenOCD 后端只支持附加和暂停两种连接方式",
+      "details": {
+        "field": "connect_mode",
+        "value": "under-reset"
+      }
+    },
+    {
+      "event": "error",
+      "command": "connect",
+      "code": "PROBE_TYPE_UNSUPPORTED",
+      "message": "OpenOCD 后端本期只支持 CMSIS-DAP",
+      "details": {
+        "backend": "openocd",
+        "probe_type": "jlink",
+        "probe_id": "801000001"
+      }
+    },
+    {
+      "event": "error",
+      "command": "openocd_command",
+      "code": "OPENOCD_NOT_ACTIVE",
+      "message": "当前没有通过 OpenOCD 连接",
+      "details": {}
+    }
+  ]
+}

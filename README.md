@@ -1,6 +1,6 @@
 # DAPLink Tools
 
-基于 PySide6 和 pyOCD 的 CMSIS-DAP / DAPLink 桌面工具，也可通过 pyOCD 的 J-Link 驱动使用 J-Link。当前实现烧录、擦除、内存读写和目标控制；默认目标为 nRF54L15。RTT 已实现后端、命令行和桌面终端页；变量观察（按 ELF 变量或地址周期读取、曲线和记录）和诊断（故障快照分析、按 SVD 查看外设寄存器）已实现，目前只在模拟模式下验证；OpenOCD 仍处于规划阶段。J-Link 支持目前只经过模拟和适配测试，尚未实机验证。
+基于 PySide6 和 pyOCD 的 CMSIS-DAP / DAPLink 桌面工具，也可通过 pyOCD 的 J-Link 驱动使用 J-Link。当前实现烧录、擦除、内存读写和目标控制；默认目标为 nRF54L15。RTT 已实现后端、命令行和桌面终端页；变量观察（按 ELF 变量或地址周期读取、曲线和记录）、诊断（故障快照分析、按 SVD 查看外设寄存器）、串口终端、自动验证（烧录→复位→等待 RTT 或串口输出→报告）、GDB 服务和 OpenOCD 后端已实现，目前只在模拟模式下验证。J-Link 支持目前只经过模拟和适配测试，尚未实机验证。
 
 ## 启动桌面工具
 
@@ -46,18 +46,22 @@ python -m venv .venv
 - 设备：目标信息、内存布局；复位运行、复位并暂停、暂停、继续运行。
 - RTT 终端：开始采集时若未连接，以附加方式连接（不复位、不暂停目标）；自动扫描 RAM、指定控制块地址或用 ELF `_SEGGER_RTT` 符号定位。多通道标签、主机接收时间、过滤（Ctrl+F）、暂停显示、HEX 视图；按文本或 HEX 发送到下行通道，换行符可选，↑ ↓ 调出最近发送，目标缓冲区满时自动续写且可取消。开始采集即写日志文件（可读 `.log` 和原始 `.jsonl`，分卷，默认在工具根目录下的 `rtt`），标题行“保存日志”决定保留还是在下次开始时删除，采集中和停止后都能切换；“⋯”菜单导出完整日志（合并各卷），或复制、导出当前视图。采集在后台持续，切换页面不中断；在 RTT 页按 F5 烧录会留在本页，直接看到新固件的启动日志；前台操作失败时采集保持暂停，由用户恢复。
 - 变量观察：加载 ELF（可直接使用烧录页的固件或 RTT 页的 ELF，也可拖到变量页），按名字搜索全局和静态变量，或输入表达式（如 `g_state.sensors[0].raw`、`文件名::变量`）；不用 ELF 时按地址和类型添加。结构体展开为成员。最多 64 项、合计 4 KiB，周期 10 ms–60 s；未连接时以附加方式连接，不复位、不暂停目标。表格显示当前值（可切换十六进制）、类型、地址和来源；勾选的数值项画随时间的曲线（最多 8 条），数组可看最新一次采样的波形。目标运行中读取时各项不是同一时刻的值，界面会注明。“记录”把每个采样写入 CSV（Excel 可直接打开）和描述文件，默认在工具根目录下的 `watch`。在变量页按 F5 烧录后采样暂停：ELF 没变时直接继续，重新编译过则按新地址重新解析后开始。
+- 串口终端：终端页标题行在“RTT / 串口”之间切换，两者各自在后台接收。端口列表标出当前探针的虚拟串口（USB 序列号相同）；文本或 HEX 收发、编码与分行方式、DTR / RTS、断开后自动重新打开；日志文件与 RTT 相同（默认在工具根目录下的 `serial`）。串口不占用 SWD 会话，烧录时照常收发。模拟模式提供 `SIM-UART0`，输出跟随模拟目标。
+- 自动验证：烧录页标题行切换到“自动验证”，编辑流程（烧录、复位、等待输出、观察输出、发送、延时；等待条件为包含或正则，带超时和失败条件），F5 运行；逐步显示状态，结束后给出结果、失败原因和 JSON 报告（默认在工具根目录下的 `reports`），失败时保存故障快照，可在诊断页打开。流程只有固定的步骤和字段，没有脚本或外部命令。流程保存在项目配置中，也可导出为流程文件，用命令行 `daplink-flow` 运行。
+- GDB 服务：设备页“调试服务”在当前连接上开启 GDB 远程端口（默认 3333，只允许本机），供 arm-none-eabi-gdb 或 VS Code Cortex-Debug（external）连接，可复制 GDB 命令和 `launch.json` 片段。运行期间由 GDB 独占目标，烧录、读写、RTT 和变量采样暂不可用。
+- OpenOCD 后端：连接设置中把后端改为 OpenOCD（只支持 CMSIS-DAP），在本机设置中填写 OpenOCD 程序、接口和目标配置。读写内存、RTT、变量、诊断和 GDB 服务可用；目标配置有覆盖 Flash 的 flash bank 时才能烧录和擦除，否则界面说明原因。设备页另有 OpenOCD 控制台。OpenOCD 进程随工作进程结束。
 - 诊断：“读取快照”暂停 CPU 几十毫秒，读取内核寄存器、故障寄存器、栈和 PC 附近的代码后恢复运行（可选读取后保持暂停）；未连接时以附加方式连接，不复位、不暂停目标，故障现场不会被破坏。报告给出故障原因（逐位解释 CFSR、HFSR 等）、出错位置和指令、异常栈帧，以及按 ELF 的 CFI 得到的调用链，每一帧都能展开依据；没有 CFI 或栈不够时停止并说明原因，不猜测。ELF 与变量页、RTT 页共用。快照可以保存（默认在工具根目录下的 `snapshots`）并在没有硬件时打开，也可以导出文本报告。外设部分按 SVD 列出外设和寄存器，字段带枚举名；nRF54L15 使用 pyOCD 自带的 SVD，其它目标选择 SVD 文件。“读取”不暂停 CPU，只写和读后清除等有副作用的寄存器不自动读取。
 - 辅助：浅色 / 深色 / 跟随系统主题；底部日志（Ctrl+L，有错误时显示计数）；JSON 项目配置；关闭时保存窗口和上次参数；工作进程重启；在安全边界取消。快捷键 Ctrl+1…9 切换页面，Ctrl+Enter 在烧录页开始烧录。
 
 记住的探针（类型和完整序列号）不在时，自动操作会停止，不会选择另一台探针或另一种类型继续烧录、写入或擦除。请重新连接原探针并刷新，或在列表中明确选择其它设备。旧版本保存的设置和项目配置没有探针类型，按 CMSIS-DAP 处理。烧录结果根据后端实际返回的状态显示；校验通过但目标仍暂停、锁死或状态未知时，会提示运行状态需要确认。
 
-界面设置保存在 `%LOCALAPPDATA%\DAPLinkTools\DAPLinkTools\settings.local.json`，模拟模式单独保存。项目配置只包含连接、操作、RTT 采集参数、变量观察项（ELF、周期、观察项）和诊断设置（ELF、SVD、快照选项），不含窗口状态，可以放进固件仓库给同事使用。
+界面设置保存在 `%LOCALAPPDATA%\DAPLinkTools\DAPLinkTools\settings.local.json`，模拟模式单独保存。项目配置只包含连接、操作、RTT 采集参数、变量观察项（ELF、周期、观察项）、诊断设置（ELF、SVD、快照选项）、串口设置和自动验证流程，不含窗口状态和本机路径（如 OpenOCD 程序位置），可以放进固件仓库给同事使用。
 
 桌面工具普通连接显式关闭 `auto_unlock`。受保护目标会报错，不会自动整片擦除。全片擦除使用普通 Flash 算法，不代表 Recover 解锁；不可擦除的配置区不开放写入。首版只支持内存图中的 Flash / RAM，外设寄存器只读不写。
 
 Flash 写入默认保留涉及擦除块中未覆盖的数据，仍会使用目标 RAM 执行烧写算法；失败、掉电或取消后不能保证原数据完整。擦除和按地址写入完成后目标保持暂停。普通读取不主动暂停；运行中读取的数据可能随固件变化。
 
-模拟模式数据仅在当前后端进程内保留，重启后端即清空。真实硬件功能已实现，但尚未执行实际芯片烧录、擦除和读写验收；备份、恢复、比对、多镜像烧录、变量观察和诊断目前也只在模拟模式下验证。
+模拟模式数据仅在当前后端进程内保留，重启后端即清空。真实硬件功能已实现，但尚未执行实际芯片烧录、擦除和读写验收；备份、恢复、比对、多镜像烧录、变量观察、诊断、串口、自动验证、GDB 服务和 OpenOCD 后端目前也只在模拟模式下验证。
 
 ## RTT 后端与命令行
 
@@ -75,9 +79,24 @@ Flash 写入默认保留涉及擦除块中未覆盖的数据，仍会使用目�
 
 真实目标需先运行 `python -m daplink_tools.rtt.cli --list` 枚举（同时列出各驱动的状态），再通过 `--probe` 指定完整序列号；J-Link 另加 `--probe-type jlink`，默认 `cmsisdap`。固件须已启用 RTT，命令行使用 attach 连接。本阶段只做模拟验证，未执行实机验收。完整用法和协议见 [RTT 后端说明](docs/rtt-backend.md)，UI 需求和接线方式见 [RTT UI 接入说明](docs/rtt-ui-integration.md)。
 
+## 自动验证命令行
+
+流程文件的格式见 [自动验证接口](docs/flow-api.md)，样例在 `examples/flow-api.json`。命令行在本进程中连接（附加方式），结束后断开：
+
+```powershell
+# 只校验流程
+.\.venv\Scripts\python.exe -m daplink_tools.flow.cli check my-flow.json
+# 用模拟后端运行；真实目标用 --probe 指定完整序列号，--port 来源名=COM7 替换串口，--json 只在最后输出报告
+.\.venv\Scripts\python.exe -m daplink_tools.flow.cli run my-flow.json --demo
+```
+
+安装本项目（`pip install -e .`）后也可以直接用 `daplink-flow` 命令。
+
+退出码：0 通过，1 失败，2 流程或参数无效、连接失败或执行出错，130 按 Ctrl+C 取消。报告默认写到 `<工具根目录>/reports`。
+
 ## 架构与开发
 
-见 [实现架构](docs/architecture.md)、[界面设计](docs/ui-design.md)、[多探针接口](docs/probe-api.md)、[存储与固件接口](docs/storage-api.md)、[变量观察接口](docs/watch-api.md)、[故障与寄存器接口](docs/fault-api.md)、[开发计划](docs/development-plan.md) 和 [功能与技术路线](docs/desktop-tool-design.md)。原始 BAT 保留不变，便于对照与回归。
+见 [实现架构](docs/architecture.md)、[界面设计](docs/ui-design.md)、[多探针接口](docs/probe-api.md)、[存储与固件接口](docs/storage-api.md)、[变量观察接口](docs/watch-api.md)、[故障与寄存器接口](docs/fault-api.md)、[串口接口](docs/serial-api.md)、[自动验证接口](docs/flow-api.md)、[调试服务接口](docs/debug-api.md)、[开发计划](docs/development-plan.md) 和 [功能与技术路线](docs/desktop-tool-design.md)。原始 BAT 保留不变，便于对照与回归。
 
 ```powershell
 $env:QT_QPA_PLATFORM = "offscreen"
@@ -86,7 +105,8 @@ $env:QT_QPA_PLATFORM = "offscreen"
 .\.venv\Scripts\python.exe -m ruff format --check src tests scripts
 
 # 用模拟后端生成浅色与深色界面截图（不打开窗口，使用系统字体）；加 --only rtt 只生成 RTT 页，
-# --only storage 只生成备份、比对和多镜像，--only watch 只生成变量页，--only fault 只生成诊断页
+# --only storage 只生成备份、比对和多镜像，--only watch 只生成变量页，--only fault 只生成诊断页，
+# --only serial / flow / debug 只生成串口终端、自动验证、调试服务与 OpenOCD
 .\.venv\Scripts\python.exe scripts\preview_ui.py --theme both --output captures\ui-review
 ```
 

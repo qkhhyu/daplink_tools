@@ -96,8 +96,13 @@ STOP_NOTES = {
     "disconnect": "目标已断开，采集已停止",
     "shutdown": "后端退出，采集已停止",
     "worker_exit": "后端已停止，采集已结束",
+    "flow": "自动验证结束，采集已停止",
 }
 LINE_ENDINGS = (("LF", "\n"), ("CR LF", "\r\n"), ("CR", "\r"), ("无换行", ""))
+PAUSE_TIPS = {  # The pause button's tooltip, by whether it resumes; it names the action for the icon-only header.
+    False: "暂停采集：停止读取目标缓冲区，CPU 继续运行；缓冲区写满后固件的输出可能丢失",
+    True: "恢复采集：重新查找控制块并继续接收；不会让目标 CPU 运行",
+}
 ENCODINGS = ("utf-8", "gb18030", "latin-1", "ascii")
 ELF_SUFFIXES = (".elf", ".axf", ".out")
 LOCATE_MODES = ("scan", "address", "elf")
@@ -625,6 +630,15 @@ class ExportJob(QObject):
 
 
 class RttPage(Page):
+    """The RTT terminal. The serial terminal (serial_page.py) is built on it: the class attributes and the
+    ``_build_*`` methods are where the two differ."""
+
+    TITLE = "RTT 终端"
+    SUBTITLE = "查看固件经 RTT 输出的日志并发送命令。采集在后台进行，切换页面、烧录或读写内存之后自动继续。"
+    SETTINGS_TEXT = "采集设置"
+    MODE = "rtt"  # Its place in the terminal entry's "RTT / 串口" switch.
+    accepts_elf = True  # An ELF dropped on its window gives the control block symbol.
+
     start_requested = Signal()
     stop_requested = Signal()
     pause_requested = Signal()
@@ -634,14 +648,10 @@ class RttPage(Page):
     resume_target_requested = Signal()
     detach_requested = Signal(bool)  # True: show the page in its own window; False: back in the main one.
     keep_requested = Signal(bool)  # Keep (True) or drop the log files of the capture in view.
+    mode_requested = Signal(str)  # "rtt" or "serial": the terminal entry shows that page.
 
     def __init__(self, parent=None):
-        super().__init__(
-            "RTT 终端",
-            "查看固件经 RTT 输出的日志并发送命令。采集在后台进行，切换页面、烧录或读写内存之后自动继续。",
-            parent,
-            max_width=1680,
-        )
+        super().__init__(self.TITLE, self.SUBTITLE, parent, max_width=1680)
         self.transcript = Transcript()
         self.snapshot: dict = {"state": "stopped", "enabled": False}
         self.rx_bytes = 0
@@ -697,6 +707,9 @@ class RttPage(Page):
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             shortcut.activated.connect(callback)
         self.set_font_size(FONT_DEFAULT)  # Sets which zoom actions apply.
+        self._initial_state()
+
+    def _initial_state(self) -> None:
         self._sync_locate()
         self._sync_channels_input()
         self.set_snapshot(self.snapshot)
@@ -765,13 +778,33 @@ class RttPage(Page):
 
     # --- building ------------------------------------------------------------------------------
 
+    def _build_mode_switch(self) -> None:
+        """ "RTT / 串口" in the title's place: the terminal entry shows one of the two pages."""
+        self.mode_switch = Segmented(["RTT", "串口"])
+        self.mode_switch.layout().setContentsMargins(2, 2, 2, 2)
+        self.mode_switch.setCurrentIndex(0 if self.MODE == "rtt" else 1)
+        self.mode_switch.setToolTip(
+            f"{self.TITLE}：{self.subtitle.text()}\n切换 RTT 终端与串口终端；两者各自在后台接收，切换不影响接收"
+        )
+        self.mode_switch.changed.connect(self._mode_clicked)
+        self.header.insertWidget(0, self.mode_switch)
+
+    def _mode_clicked(self, index: int) -> None:
+        mode = "rtt" if index == 0 else "serial"
+        if mode != self.MODE:
+            self.mode_switch.blockSignals(True)
+            self.mode_switch.setCurrentIndex(0 if self.MODE == "rtt" else 1)  # This page stays what it is.
+            self.mode_switch.blockSignals(False)
+            self.mode_requested.emit(mode)
+
     def _build_header(self) -> None:
         """Title, capture state and actions in one row, so the terminal gets the height."""
         self.subtitle.hide()
         self.title.setToolTip(self.subtitle.text())
-        self.header.setStretch(0, 0)
+        self._build_mode_switch()
+        self.header.setStretch(1, 0)
         self.title_rule = vline()
-        self.header.insertWidget(1, self.title_rule)
+        self.header.insertWidget(2, self.title_rule)
         state = QHBoxLayout()
         state.setSpacing(8)
         self.state_dot = Dot()
@@ -797,7 +830,7 @@ class RttPage(Page):
         self.state_detail = ElidedLabel("", "muted", Qt.TextElideMode.ElideRight)
         self.state_detail.setMinimumWidth(0)  # Room permitting; the full text is in its tooltip.
         state.addWidget(self.state_detail, 1)
-        self.header.insertLayout(2, state, 1)
+        self.header.insertLayout(3, state, 1)
 
         actions = self.header_actions
         self.counters = label("", "secondary")
@@ -812,10 +845,14 @@ class RttPage(Page):
         self.keep_button.setAccessibleName("保存日志")
         icons.bind(self.keep_button, "save", "text_secondary", checked_role="accent")
         self.keep_button.clicked.connect(self._keep_clicked)  # Clicks only, not setChecked().
-        self.pause_button = button("暂停采集", self._pause_or_resume, icon_name="pause")
+        self._pause_label = "暂停采集"  # Or "恢复采集"; the narrowest header shows the icon only.
+        self.pause_button = button(self._pause_label, self._pause_or_resume, icon_name="pause")
+        self.pause_button.setAccessibleName(self._pause_label)
+        self.pause_button.setToolTip(PAUSE_TIPS[False])
         self.stop_button = button(
             "停止", self.stop_requested.emit, icon_name="stop", tooltip="停止采集并关闭日志文件；显示内容保留"
         )
+        self.stop_button.setAccessibleName("停止采集")
         self.start_button = button(
             "开始采集",
             self.start_requested.emit,
@@ -858,7 +895,7 @@ class RttPage(Page):
             self._record_label,
             self.state_title.text(),
             self.counters.sizeHint().width(),
-            self.pause_button.text(),
+            tuple(item.text() for item in self._header_items()),
             tuple(item.isHidden() for item in self._header_items()),
         )
         if key != self._header_key:  # Only what changes a width calls for measuring again.
@@ -871,8 +908,13 @@ class RttPage(Page):
             tip = "放回主窗口（关闭这个窗口也会放回，采集不受影响）"
         else:
             tip = "在独立窗口中打开：可放到另一块屏幕或单独最大化；在其中按 F5 仍可烧录，采集不中断"
+        tip = self._say(tip)
         self.window_button.setToolTip(tip)
         self.window_button.setAccessibleName(tip)
+
+    def _say(self, text: str) -> str:
+        """Text shared with the serial terminal, in this page's words (see SerialPage.PHRASES)."""
+        return text
 
     def _header_items(self) -> tuple[QWidget, ...]:
         return (
@@ -884,15 +926,27 @@ class RttPage(Page):
             self.start_button,
         )
 
+    def _short_labels(self) -> tuple[tuple[QPushButton, str], ...]:
+        """Buttons that show their icon only in the narrowest header, with their full labels."""
+        return (
+            (self.settings_button, self.SETTINGS_TEXT),
+            (self.keep_button, "保存日志"),
+            (self.pause_button, self._pause_label),
+            (self.stop_button, "停止"),
+        )
+
     def _set_header_level(self, level: int) -> None:
-        """0: everything; 1: no title; 2: no counters either; 3: short labels and icons too."""
+        """0: everything; 1: no title; 2: no counters either; 3: short labels and icons too.
+
+        In the main window the "RTT / 串口" switch names the page, so the title stays hidden there;
+        a window of its own has the title in its title bar.
+        """
         self.header_level = level
-        titled = level == 0 and not self.detached  # A window of its own has the title anyway.
-        self.title.setVisible(titled)
-        self.title_rule.setVisible(titled)
+        self.title.hide()
+        self.title_rule.setVisible(not self.detached)
         self.counters.setVisible(level < 2)
         short = level == HEADER_LEVELS - 1
-        for item, text in ((self.settings_button, "采集设置"), (self.keep_button, "保存日志")):
+        for item, text in self._short_labels():
             item.setText("" if short else text)
             set_prop(item, "iconOnly", short)
         self.record_button.setText(self._record_label[1 if short else 0])
@@ -921,6 +975,7 @@ class RttPage(Page):
     def set_detached(self, detached: bool) -> None:
         """Shown in its own window (True) or in the main window."""
         self.detached = detached
+        self.mode_switch.setVisible(not detached)  # A window of its own shows this terminal only.
         self.scroll.widget().layout().setContentsMargins(*(DETACHED_MARGINS if detached else self._margins))
         icons.rebind(self.window_button, "dock" if detached else "popout")
         self._sync_header()
@@ -1702,7 +1757,9 @@ class RttPage(Page):
         size = human_size(int(snapshot.get("record_bytes") or 0))
         status = ""
         if files and recording:
-            status = f"正在写入 · {size} · " + ("保存" if keep else "不保存：停止后、下次开始前仍可改为保存")
+            status = f"正在写入 · {size} · " + self._say(
+                "保存" if keep else "不保存：停止后、下次开始前仍可改为保存"
+            )
             self._record_label = (f"记录中 · {size}", size)
             look = ("alert", "warning") if error else ("record", "danger")
             heading = "正在写入："
@@ -1711,8 +1768,8 @@ class RttPage(Page):
                 status = f"记录已停止 · {size}"
                 self._record_label = (status, size)
             else:
-                status = f"上次采集 · {size} · " + (
-                    "已保存" if keep else "未保存：下次开始采集或退出程序时删除"
+                status = self._say(
+                    f"上次采集 · {size} · " + ("已保存" if keep else "未保存：下次开始采集或退出程序时删除")
                 )
                 self._record_label = (f"日志 · {size}", size)
             look = ("alert", "warning") if error else ("folder", "text_secondary")
@@ -1729,7 +1786,7 @@ class RttPage(Page):
         problem = ""
         if error:
             # While still writing, an error is a rename that failed; the worker retries when it stops.
-            problem = ("保存状态未能更新，停止采集时重试：" if recording else "记录出错：") + error
+            problem = self._say("保存状态未能更新，停止采集时重试：" if recording else "记录出错：") + error
         self.record_problem.setText(re.sub(r"([\\/])", "\\1\u200b", problem))  # Paths may wrap.
         self.record_problem.setVisible(bool(problem))
         self.record_button.setVisible(look is not None)
@@ -1794,7 +1851,7 @@ class RttPage(Page):
         else:
             usable, tip = True, KEEP_TIPS[False, self._keep_wanted]
         self.keep_button.setEnabled(usable)
-        self.keep_button.setToolTip(tip)
+        self.keep_button.setToolTip(self._say(tip))
 
     def set_target(self, connected: bool, state: str) -> None:
         """Target CPU state from the window; a halted CPU prints nothing, so say so."""
@@ -1812,14 +1869,13 @@ class RttPage(Page):
         self.pause_button.setVisible(enabled)
         self.pause_button.setEnabled(resume if resuming else pause)
         text = "恢复采集" if resuming else "暂停采集"
-        if self.pause_button.text() != text:
-            self.pause_button.setText(text)
+        if self._pause_label != text:
+            self._pause_label = text
+            if self.pause_button.text():  # Empty: the narrowest header, which shows the icon only.
+                self.pause_button.setText(text)
+            self.pause_button.setAccessibleName(text)
             icons.rebind(self.pause_button, "play" if resuming else "pause")
-            self.pause_button.setToolTip(
-                "重新查找控制块并继续接收；不会让目标 CPU 运行"
-                if resuming
-                else "停止读取目标缓冲区，CPU 继续运行；缓冲区写满后固件的输出可能丢失"
-            )
+            self.pause_button.setToolTip(PAUSE_TIPS[resuming])
         self._sync_header()
 
     def _pause_or_resume(self) -> None:
@@ -2021,7 +2077,7 @@ class RttPage(Page):
             tip = "从采集开始到现在的全部内容，合并为一个文本文件；没有文本日志时由原始数据生成"
         else:
             tip = "本次采集没有日志文件：在采集设置中选择日志格式后开始采集"
-        self.export_full_action.setToolTip(tip)
+        self.export_full_action.setToolTip(self._say(tip))
 
     def export_full(self) -> None:
         files = [str(path) for path in self.snapshot.get("record_files") or []]
@@ -2058,7 +2114,7 @@ class RttPage(Page):
         if result.first > 1:
             notes.append(f"最早的 {result.first - 1} 卷已按“保留卷数”删除，不在其中")
         if live:
-            notes.append("采集仍在进行：包含到导出时为止写入的内容")
+            notes.append(self._say("采集仍在进行：包含到导出时为止写入的内容"))
         self.show_banner("success", "已导出完整日志", "\n".join(notes))
 
     # --- sending -------------------------------------------------------------------------------
@@ -2196,6 +2252,7 @@ class RttWindow(QWidget):
         urls = event.mimeData().urls()
         if (
             self.page is None
+            or not self.page.accepts_elf
             or self.page.snapshot.get("enabled")
             or len(urls) != 1
             or not urls[0].isLocalFile()
@@ -2216,24 +2273,40 @@ class RttWindow(QWidget):
 
 
 class RttPlaceholder(QWidget):
-    """Stands in the main window for the page while it has a window of its own."""
+    """Stands in the main window for a terminal page while it has a window of its own."""
 
     show_requested = Signal()
     dock_requested = Signal()
+    mode_requested = Signal(str)  # The "RTT / 串口" switch, as on the pages.
 
-    def __init__(self, parent=None):
+    def __init__(
+        self,
+        parent=None,
+        name: str = "RTT 终端",
+        note: str = "采集照常进行。关闭那个窗口，终端会回到这里。",
+        mode: str = "rtt",
+    ):
         super().__init__(parent)
         self.setObjectName("rttPlaceholder")
+        self.mode = mode
         outer = QVBoxLayout(self)
         outer.setContentsMargins(28, 22, 28, 22)
+        top = QHBoxLayout()
+        self.mode_switch = Segmented(["RTT", "串口"])
+        self.mode_switch.layout().setContentsMargins(2, 2, 2, 2)
+        self.mode_switch.setCurrentIndex(0 if mode == "rtt" else 1)
+        self.mode_switch.changed.connect(self._mode_clicked)
+        top.addWidget(self.mode_switch)
+        top.addStretch(1)
+        outer.addLayout(top)
         outer.addStretch(2)
         mark = QLabel()
         icons.bind(mark, "popout", "text_muted", size=40)
         outer.addWidget(mark, 0, Qt.AlignmentFlag.AlignHCenter)
         outer.addSpacing(10)
-        title = label("RTT 终端在独立窗口中", "name")
+        title = label(f"{name}在独立窗口中", "name")
         outer.addWidget(title, 0, Qt.AlignmentFlag.AlignHCenter)
-        note = label("采集照常进行。关闭那个窗口，终端会回到这里。", "muted")
+        note = label(note, "muted")
         outer.addWidget(note, 0, Qt.AlignmentFlag.AlignHCenter)
         outer.addSpacing(14)
         actions = QHBoxLayout()
@@ -2246,3 +2319,11 @@ class RttPlaceholder(QWidget):
         actions.addStretch(1)
         outer.addLayout(actions)
         outer.addStretch(3)
+
+    def _mode_clicked(self, index: int) -> None:
+        mode = "rtt" if index == 0 else "serial"
+        if mode != self.mode:
+            self.mode_switch.blockSignals(True)
+            self.mode_switch.setCurrentIndex(0 if self.mode == "rtt" else 1)
+            self.mode_switch.blockSignals(False)
+            self.mode_requested.emit(mode)

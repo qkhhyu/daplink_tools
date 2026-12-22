@@ -13,6 +13,7 @@ dependencies = [
     "pyocd==0.45.1",
     "intelhex>=2.3,<3",
     "pyelftools>=0.32,<1",
+    "pyserial>=3.5,<4",
 ]
 
 [project.optional-dependencies]
@@ -23,6 +24,7 @@ daplink-tools = "daplink_tools.app:main"
 
 [project.scripts]
 daplink-rtt = "daplink_tools.rtt.cli:main"
+daplink-flow = "daplink_tools.flow.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

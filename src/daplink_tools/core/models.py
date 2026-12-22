@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from threading import Event
 from typing import Callable
 
@@ -60,11 +60,13 @@ class ConnectionConfig:
     # probe_id stays the complete serial number the driver reports.
     backend: str = DEFAULT_BACKEND
     probe_type: str = DEFAULT_PROBE_TYPE
+    # Settings of the OpenOCD backend (docs/debug-api.md#连接参数); ignored by the other backends.
+    openocd: dict = field(default_factory=dict, hash=False)
 
     @classmethod
     def from_dict(cls, data: dict) -> ConnectionConfig:
         backend, probe_type = identity(data)
-        fields = [key for key in cls.__dataclass_fields__ if key not in {"backend", "probe_type"}]
+        fields = [key for key in cls.__dataclass_fields__ if key not in {"backend", "probe_type", "openocd"}]
         cfg = cls(**{key: data[key] for key in fields if key in data})
         frequency = number(cfg.frequency, "SWD 时钟")
         if not 1_000 <= frequency <= 50_000_000:
@@ -79,6 +81,9 @@ class ConnectionConfig:
             raise ToolError("请先刷新并选择探针")
         if not isinstance(cfg.pack, str):
             raise ToolError("CMSIS-Pack 路径无效")
+        openocd = data.get("openocd") or {}
+        if not isinstance(openocd, dict):
+            raise ToolError("OpenOCD 设置无效")
         return cls(
             cfg.probe_id,
             cfg.target.strip(),
@@ -88,6 +93,7 @@ class ConnectionConfig:
             cfg.pack,
             backend,
             probe_type,
+            dict(openocd),
         )
 
     def to_dict(self) -> dict:

@@ -5,6 +5,7 @@ import struct
 import time
 
 from daplink_tools.backends import demo_fault
+from daplink_tools.backends.demo_uart import DemoUart
 from daplink_tools.core.diagnostics import SCB, MmioFault
 from daplink_tools.core.models import (
     STORAGE_CAPABILITIES,
@@ -23,6 +24,7 @@ from daplink_tools.core.probes import (
     driver_status,
     pick,
     probe_key,
+    require_backend,
     type_name,
 )
 
@@ -97,6 +99,8 @@ class DemoBackend:
         self._run_shown = -1
         self._rtt_boot = 0
         self._rtt_heartbeat = 0.0
+        # SIM-UART0 (docs/serial-api.md): prints the boot line of each reset and answers lines.
+        self.uart = DemoUart(DEMO_PROBES["cmsisdap"][0])
         self._init_rtt()
 
     def _drivers(self) -> list[dict]:
@@ -123,6 +127,7 @@ class DemoBackend:
         return ["nrf54l", "cortex_m"]
 
     def connect(self, config: ConnectionConfig) -> dict:
+        require_backend(config)  # OpenOCD connections go to the OpenOCD backend (backends/router.py).
         status = next(item for item in self._drivers() if item["probe_type"] == config.probe_type)
         if status["state"] != "available":
             raise driver_error(status, config.probe_id)
@@ -176,6 +181,7 @@ class DemoBackend:
                 "watch",
                 "core_snapshot",
                 "read_mmio",
+                "gdb",
                 *STORAGE_CAPABILITIES,
             ],
             "svd": None,  # The window opens a file; pyOCD's own SVDs are tested without a target.
@@ -183,6 +189,22 @@ class DemoBackend:
 
     def regions(self) -> list[Region]:
         return self._regions
+
+    def gdb_server(self, port: int, local_only: bool, ctx: OperationContext):
+        """The simulated GDB server over this target (docs/debug-api.md#模拟)."""
+        from daplink_tools.debug.gdb import GDB_PORT_IN_USE
+
+        from .demo_gdb import DemoGdbTarget, MiniGdbServer, port_in_use
+
+        try:
+            server = MiniGdbServer(DemoGdbTarget(self), port, local_only)
+        except OSError as exc:
+            message = (
+                f"端口 {port} 已被其它程序占用，请换一个端口或选“自动”" if port_in_use(exc) else str(exc)
+            )
+            raise ToolError(message, code=GDB_PORT_IN_USE, details={"port": port}) from exc
+        server.start()
+        return server
 
     def _locate(self, address: int, length: int):
         for region in self._regions:
@@ -234,6 +256,7 @@ class DemoBackend:
         self._run()
         self.state = "HALTED"
         self._debug_halted = True
+        self.uart.run(False)
 
     # --- fault analysis and registers (backends/demo_fault.py) ------------------------------------
 
@@ -323,6 +346,8 @@ class DemoBackend:
             if self._core is not demo_fault.RUNNING:
                 self._set_core(demo_fault.RUNNING)  # A reset clears the fault.
             self._init_rtt()
+        else:
+            self.uart.run(self.state == "RUNNING")
         return {"action": action, "state": self.state}
 
     def _init_rtt(self) -> None:
@@ -330,6 +355,7 @@ class DemoBackend:
         from daplink_tools.rtt.memory import DESCRIPTOR, HEADER, RTT_ID
 
         self._rtt_boot += 1
+        self.uart.reset(self._rtt_boot, self.state == "RUNNING")
         address = 0x20010000
         self.write_ram(address, HEADER.pack(RTT_ID, 2, 1))
         for index, (name, buffer) in enumerate(

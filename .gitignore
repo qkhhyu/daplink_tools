@@ -20,6 +20,8 @@ __pycache__/
 /backups/
 /watch/
 /snapshots/
+/serial/
+/reports/
 /tools/
 /merged.hex
 /settings.local.json

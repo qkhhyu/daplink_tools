@@ -41,9 +41,11 @@ from PySide6.QtWidgets import (
 
 from daplink_tools.core.images import MAX_IMAGES, overlap_message
 from daplink_tools.core.models import ConnectionConfig, ToolError, address_range, hex_bytes, number
-from daplink_tools.core.probes import DEFAULT_BACKEND, DEFAULT_PROBE_TYPE, type_name
+from daplink_tools.core.probes import BACKENDS, DEFAULT_PROBE_TYPE, type_name
 
 from . import icons, theme
+from .debug_panel import GdbCard, OpenOcdConsole
+from .flow_panel import FlowPanel
 from .probe_model import (
     Discovery,
     Identity,
@@ -62,6 +64,7 @@ from .widgets import (
     ElidedLabel,
     FileDropEdit,
     HexTableModel,
+    LinkPill,
     MemoryMapBar,
     Pill,
     Popover,
@@ -109,6 +112,9 @@ RESET_TYPES = [
     ("系统复位", "system"),
     ("内核复位", "core"),
 ]
+BACKEND_CHOICES = [("pyOCD（推荐）", "pyocd"), ("OpenOCD", "openocd")]
+OPENOCD_INTERFACE = "interface/cmsis-dap.cfg"
+OPENOCD_MAX_COMMANDS = 32
 STATES = {
     "RUNNING": ("运行中", "success"),
     "HALTED": ("已暂停", "accent"),
@@ -121,6 +127,16 @@ WARNING_TITLES = {"TARGET_MISMATCH": "备份来自其它目标"}
 
 
 # --- small helpers ----------------------------------------------------------------------------
+
+
+def script_path(value: str) -> bool:
+    """A path inside OpenOCD's script folder, the only kind a project file may carry."""
+    if not value or "\x00" in value:
+        return False
+    parts = value.replace("\\", "/").split("/")
+    return (
+        not Path(value).is_absolute() and ":" not in value and not value.startswith("/") and ".." not in parts
+    )
 
 
 def state_label(state: str) -> tuple[str, str]:
@@ -347,8 +363,12 @@ class ConnectionBar(QFrame):
             callback=self._show_settings,
             icon_name="settings",
             variant="ghost",
-            tooltip="连接设置：连接模式、复位方式、CMSIS-Pack",
+            tooltip="连接设置：后端、连接模式、复位方式、CMSIS-Pack",
         )
+        self.backend_pill = LinkPill("OpenOCD", "accent")
+        self.backend_pill.setToolTip("通过 OpenOCD 连接；点击打开连接设置")
+        self.backend_pill.clicked.connect(self._show_settings)
+        self.backend_pill.hide()
 
         layout.addWidget(label("探针", "field"))
         layout.addWidget(self.probe, 1)
@@ -359,6 +379,7 @@ class ConnectionBar(QFrame):
         layout.addSpacing(10)
         layout.addWidget(label("时钟", "field"))
         layout.addWidget(self.frequency)
+        layout.addWidget(self.backend_pill)
         layout.addWidget(self.settings_button)
         layout.addStretch(0)
         self.dot = Dot()
@@ -381,6 +402,11 @@ class ConnectionBar(QFrame):
         grid = QGridLayout()
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(10)
+        self.backend = combo()
+        for text, value in BACKEND_CHOICES:
+            self.backend.addItem(text, value)
+        self.backend.setToolTip("执行烧录、读写和调试的后端。OpenOCD 只支持 CMSIS-DAP 探针")
+        self.backend.currentIndexChanged.connect(lambda _: self._backend_changed())
         self.mode = combo()
         for text, value in CONNECT_MODES:
             self.mode.addItem(text, value)
@@ -389,15 +415,18 @@ class ConnectionBar(QFrame):
             self.reset.addItem(text, value)
         self.pack = line_edit(placeholder="内置目标无需填写")
         self.pack_browse = button("选择…", self._choose_pack)
-        grid.addWidget(label("连接模式", "field"), 0, 0)
-        grid.addWidget(self.mode, 0, 1, 1, 2)
-        grid.addWidget(label("复位方式", "field"), 1, 0)
-        grid.addWidget(self.reset, 1, 1, 1, 2)
-        grid.addWidget(label("CMSIS-Pack", "field"), 2, 0)
-        grid.addWidget(self.pack, 2, 1)
-        grid.addWidget(self.pack_browse, 2, 2)
+        grid.addWidget(label("后端", "field"), 0, 0)
+        grid.addWidget(self.backend, 0, 1, 1, 2)
+        grid.addWidget(label("连接模式", "field"), 1, 0)
+        grid.addWidget(self.mode, 1, 1, 1, 2)
+        grid.addWidget(label("复位方式", "field"), 2, 0)
+        grid.addWidget(self.reset, 2, 1, 1, 2)
+        grid.addWidget(label("CMSIS-Pack", "field"), 3, 0)
+        grid.addWidget(self.pack, 3, 1)
+        grid.addWidget(self.pack_browse, 3, 2)
         grid.setColumnStretch(1, 1)
         self.popover.body.addLayout(grid)
+        self._build_openocd()
         self.popover_note = label("", "muted", wrap=True)
         self.popover.body.addWidget(self.popover_note)
         self._inputs = [
@@ -405,24 +434,132 @@ class ConnectionBar(QFrame):
             self.refresh_button,
             self.target,
             self.frequency,
+            self.backend,
             self.mode,
             self.reset,
             self.pack,
             self.pack_browse,
+            self.openocd_executable,
+            self.openocd_browse,
+            self.openocd_interface,
+            self.openocd_target,
+            self.openocd_commands,
         ]
+        self._inputs_enabled = True
+        self._backend_changed()
+
+    def _build_openocd(self) -> None:
+        """OpenOCD's program and configuration files (docs/debug-api.md#连接参数), shown when it is chosen."""
+        self.openocd_box = QFrame()
+        box = QVBoxLayout(self.openocd_box)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(10)
+        box.addWidget(divider())
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(10)
+        self.openocd_executable = line_edit(placeholder="自动查找 openocd.exe")
+        self.openocd_executable.setToolTip("留空时在 PATH 和常见安装位置中查找；只保存在本机设置中")
+        self.openocd_executable.editingFinished.connect(self._executable_edited)
+        self.openocd_browse = button("选择…", self._choose_openocd)
+        self.openocd_interface = line_edit(OPENOCD_INTERFACE, mono=True)
+        self.openocd_interface.setToolTip(
+            "脚本目录下的相对路径，或本机的绝对路径；DAPLink 使用 CMSIS-DAP 接口"
+        )
+        self.openocd_target = line_edit(mono=True, placeholder="按目标自动选择，如 target/nordic/nrf54l.cfg")
+        self.openocd_target.setToolTip("留空时按目标查表；查不到时必须填写")
+        self.openocd_commands = QPlainTextEdit()
+        self.openocd_commands.setFont(mono_font())
+        self.openocd_commands.setPlaceholderText("init 之前执行的配置命令，每行一条（可不填）")
+        self.openocd_commands.setFixedHeight(64)
+        self.openocd_commands.setToolTip(
+            f"最多 {OPENOCD_MAX_COMMANDS} 条，每条最多 512 字符；只保存在本机设置中"
+        )
+        grid.addWidget(label("程序", "field"), 0, 0)
+        grid.addWidget(self.openocd_executable, 0, 1)
+        grid.addWidget(self.openocd_browse, 0, 2)
+        grid.addWidget(label("接口配置", "field"), 1, 0)
+        grid.addWidget(self.openocd_interface, 1, 1, 1, 2)
+        grid.addWidget(label("目标配置", "field"), 2, 0)
+        grid.addWidget(self.openocd_target, 2, 1, 1, 2)
+        grid.addWidget(label("额外命令", "field"), 3, 0, Qt.AlignmentFlag.AlignTop)
+        grid.addWidget(self.openocd_commands, 3, 1, 1, 2)
+        grid.setColumnStretch(1, 1)
+        box.addLayout(grid)
+        self.openocd_status = label("", "secondary", wrap=True)
+        self.openocd_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        box.addWidget(self.openocd_status)
+        self.popover.body.addWidget(self.openocd_box)
+        self._executable_seen = ""
+
+    @property
+    def openocd_chosen(self) -> bool:
+        return self.backend.currentData() == "openocd"
+
+    def _backend_changed(self) -> None:
+        chosen = self.openocd_chosen
+        self.openocd_box.setVisible(chosen)
+        self.backend_pill.setVisible(chosen)
+        self._sync_pack()
+        self._update_openocd_status()
         self._update_note()
+        self._sync_probe_tip()
+        if self.popover.isVisible():
+            self.popover.adjustSize()
+
+    def _executable_edited(self) -> None:
+        text = self.openocd_executable.text().strip()
+        if text != self._executable_seen:
+            self._executable_seen = text
+            self.refresh_requested.emit()  # Discovery checks this program and reports its version.
+
+    def _choose_openocd(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "选择 OpenOCD 程序",
+            self.openocd_executable.text(),
+            "OpenOCD (openocd.exe openocd);;所有文件 (*)",
+        )
+        if path:
+            self.openocd_executable.setText(native_path(path))
+            self._executable_edited()
+
+    def _update_openocd_status(self) -> None:
+        driver = self._discovery.openocd
+        if driver is None:
+            text, role = "刷新探针列表后显示检测到的 OpenOCD。", "secondary"
+        elif driver.available:
+            where = "模拟进程，不访问硬件" if driver.simulated else driver.executable
+            text, role = f"已找到 OpenOCD {driver.version}：{where}", "success"
+        elif driver.state == "missing_dependency":
+            text, role = (
+                "未找到 OpenOCD 程序。请安装 OpenOCD 0.12.0 或更新的版本，或在上面指定 openocd.exe 的位置。",
+                "danger",
+            )
+        else:
+            text, role = driver.text(), "danger"
+        self.openocd_status.setText(text)
+        set_prop(self.openocd_status, "role", role)
 
     def _show_settings(self) -> None:
         self._update_note()
         self.popover.show_below(self.settings_button)
 
     def _update_note(self) -> None:
-        self.popover_note.setText(
-            "已连接：断开后才能修改连接设置。"
-            if self._connected
-            else "附加模式不打断正在运行的程序；烧录、写入和擦除前会自动暂停目标。"
-            "连接失败时不会自动整片擦除解锁。"
-        )
+        if self._connected:
+            text = "已连接：断开后才能修改连接设置。"
+        elif self.openocd_chosen:
+            text = (
+                "OpenOCD 后端只支持 CMSIS-DAP 探针；连接模式为附加或暂停，复位方式为目标默认或系统复位，"
+                "不使用 CMSIS-Pack。目标配置没有 flash bank 时不能烧录和擦除。"
+                "程序位置、绝对路径的配置文件和额外命令只保存在本机，不写入项目配置。"
+            )
+        else:
+            text = (
+                "附加模式不打断正在运行的程序；烧录、写入和擦除前会自动暂停目标。"
+                "连接失败时不会自动整片擦除解锁。"
+            )
+        self.popover_note.setText(text)
 
     def _choose_pack(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -450,7 +587,8 @@ class ConnectionBar(QFrame):
         else:
             tip = ""
         notes = self.driver_notes()
-        self.probe.setToolTip("\n".join(part for part in (tip, notes) if part))
+        backend = "通过 OpenOCD 连接" if self.openocd_chosen else ""
+        self.probe.setToolTip("\n".join(part for part in (tip, backend, notes) if part))
 
     def selected_probe(self) -> Probe | None:
         return self._discovery.by_key(self.probe.currentData())
@@ -509,6 +647,8 @@ class ConnectionBar(QFrame):
                 tip.insert(1, f"厂商：{probe.vendor}")
             if probe.simulated:
                 tip.append("模拟探针，不访问硬件")
+            if probe.held_by == "openocd":
+                tip.append("本工具的 OpenOCD 正在使用它")
             if not probe.connectable:
                 text += " · 不能连接"
                 tip.append(probe.message or "当前不能连接")
@@ -534,6 +674,7 @@ class ConnectionBar(QFrame):
             self._wanted = current.identity
         self.probe.setPlaceholderText(self._placeholder())
         self._sync_probe_tip()
+        self._update_openocd_status()
         if discovery.targets:
             text = self.target.currentText()
             self.target.blockSignals(True)
@@ -543,11 +684,17 @@ class ConnectionBar(QFrame):
             self.target.blockSignals(False)
 
     def raw_config(self) -> dict:
-        """As typed, for settings and project profiles: the probe as its separate identity fields."""
+        """As typed, for settings and project profiles: the probe as its separate identity fields.
+
+        Of OpenOCD's settings only script-relative configuration files go here: a project file never
+        names a program to start or commands to run (``local_openocd`` keeps those on this computer).
+        """
         probe = self.selected_probe()
         backend, probe_type, probe_id = (
-            probe.identity if probe else self._wanted or (DEFAULT_BACKEND, DEFAULT_PROBE_TYPE, "")
+            probe.identity if probe else self._wanted or (self.backend.currentData(), DEFAULT_PROBE_TYPE, "")
         )
+        if backend in BACKENDS:  # An unsupported one stays as saved, so the bar can say so.
+            backend = self.backend.currentData()
         return {
             "backend": backend,
             "probe_type": probe_type,
@@ -557,7 +704,59 @@ class ConnectionBar(QFrame):
             "connect_mode": self.mode.currentData(),
             "reset_type": self.reset.currentData(),
             "pack": self.pack.text().strip(),
+            "openocd": {
+                key: value
+                for key, value in (
+                    ("interface", self.openocd_interface.text().strip()),
+                    ("target_config", self.openocd_target.text().strip()),
+                )
+                if script_path(value)
+            },
         }
+
+    def local_openocd(self) -> dict:
+        """OpenOCD's settings for this computer only (the window's local settings file)."""
+        return {
+            "executable": self.openocd_executable.text().strip(),
+            "interface": self.openocd_interface.text().strip(),
+            "target_config": self.openocd_target.text().strip(),
+            "commands": self.openocd_commands_list(),
+        }
+
+    def apply_local_openocd(self, data) -> None:
+        if not isinstance(data, dict):
+            return
+        for edit, key in (
+            (self.openocd_executable, "executable"),
+            (self.openocd_interface, "interface"),
+            (self.openocd_target, "target_config"),
+        ):
+            if isinstance(data.get(key), str):
+                edit.setText(data[key])
+        commands = data.get("commands")
+        if isinstance(commands, list):
+            self.openocd_commands.setPlainText("\n".join(item for item in commands if isinstance(item, str)))
+        self._executable_seen = self.openocd_executable.text().strip()
+
+    def openocd_commands_list(self) -> list[str]:
+        lines = (line.strip() for line in self.openocd_commands.toPlainText().splitlines())
+        return [line for line in lines if line]
+
+    def openocd_request(self) -> dict:
+        """The ``openocd`` object of a connect request; empty fields mean the worker's defaults."""
+        request: dict = {"interface": self.openocd_interface.text().strip() or OPENOCD_INTERFACE}
+        if executable := self.openocd_executable.text().strip():
+            request["executable"] = executable
+        if target := self.openocd_target.text().strip():
+            request["target_config"] = target
+        if commands := self.openocd_commands_list():
+            request["commands"] = commands
+        return request
+
+    def discover_params(self) -> dict:
+        """Discovery checks the OpenOCD program named here, or looks for one."""
+        executable = self.openocd_executable.text().strip()
+        return {"openocd": {"executable": executable}} if executable else {}
 
     def connect_params(self) -> dict:
         """The connect request for the selected probe, in the form the running worker understands."""
@@ -572,6 +771,10 @@ class ConnectionBar(QFrame):
         if probe is None:
             raise ToolError(self.refused() or "请先刷新并选择探针")
         request = connect_request(probe, self.raw_config(), self._discovery)
+        if request.get("backend") == "openocd":
+            request["openocd"] = self.openocd_request()
+            if len(request["openocd"].get("commands", [])) > OPENOCD_MAX_COMMANDS:
+                raise ToolError(f"OpenOCD 额外命令最多 {OPENOCD_MAX_COMMANDS} 条")
         ConnectionConfig.from_dict(request)  # The same checks the worker makes, before anything runs.
         return request
 
@@ -597,6 +800,14 @@ class ConnectionBar(QFrame):
             if index >= 0:
                 box.setCurrentIndex(index)
         self.pack.setText(str(data.get("pack") or ""))
+        backend = data.get("backend")
+        index = self.backend.findData(backend if backend in BACKENDS else "pyocd")
+        self.backend.setCurrentIndex(index)
+        openocd = data.get("openocd") if isinstance(data.get("openocd"), dict) else {}
+        for edit, key in ((self.openocd_interface, "interface"), (self.openocd_target, "target_config")):
+            value = openocd.get(key)
+            if isinstance(value, str) and script_path(value):  # Never a program or an absolute path.
+                edit.setText(value)
         wanted = identity_of(data)  # Saved before probe types existed: a CMSIS-DAP.
         if wanted:
             self._wanted = wanted
@@ -606,8 +817,17 @@ class ConnectionBar(QFrame):
             self._sync_probe_tip()
 
     def set_inputs_enabled(self, enabled: bool) -> None:
+        self._inputs_enabled = enabled
         for widget in self._inputs:
             widget.setEnabled(enabled)
+        self._sync_pack()
+
+    def _sync_pack(self) -> None:
+        # OpenOCD takes the target from its own configuration files, never from a CMSIS-Pack.
+        chosen = self.openocd_chosen
+        for widget in (self.pack, self.pack_browse):
+            widget.setEnabled(self._inputs_enabled and not chosen)
+        self.pack.setToolTip("OpenOCD 后端不使用 CMSIS-Pack，目标由目标配置决定" if chosen else "")
 
     def set_state(self, level: str, text: str, connected: bool, tooltip: str = "") -> None:
         self.dot.set_level(level)
@@ -636,8 +856,13 @@ class ProgramPage(Page):
     base_changed = Signal()
     recent_cleared = Signal()
 
+    MODES = (
+        ("固件烧录", "选择固件后按 F5：自动连接，擦写、烧录并逐字节校验"),
+        ("自动验证", "按流程烧录、复位，等待 RTT 或串口中的输出并生成报告；F5 运行当前流程"),
+    )
+
     def __init__(self, parent=None):
-        super().__init__("固件烧录", "选择固件后按 F5：自动连接，擦写、烧录并逐字节校验", parent)
+        super().__init__(*self.MODES[0], parent)
         self._path = ""
         self._images: list[dict] = []  # {"path", "base"}: base is the BIN address text.
         self._image_rows: list[dict] = []
@@ -648,11 +873,39 @@ class ProgramPage(Page):
         self.views.addWidget(self._build_empty())
         self.views.addWidget(self._build_file())
         self.body.addWidget(self.views)
+        from daplink_tools.paths import default_report_dir
+
+        # Automatic verification shares the page: every flow starts from the images chosen here.
+        self.flows = FlowPanel(self._flow_images, str(default_report_dir()))
+        self.flows.hide()
+        self.body.addWidget(self.flows)
         self.body.addStretch(1)
-        footer = QWidget()
-        centered_column(footer, (28, 0, 28, 18)).addWidget(self._build_actions())
-        self.layout().addWidget(footer)
+        self.mode_switch = Segmented(["烧录", "自动验证"])
+        self.mode_switch.setToolTip("烧录固件，或按流程烧录并检查运行输出")
+        self.mode_switch.changed.connect(self.set_mode)
+        self.header_actions.addWidget(self.mode_switch)
+        self.footer = QWidget()
+        centered_column(self.footer, (28, 0, 28, 18)).addWidget(self._build_actions())
+        self.layout().addWidget(self.footer)
         self.set_path("")
+
+    @property
+    def mode(self) -> int:
+        return self.mode_switch.currentIndex()
+
+    def set_mode(self, index) -> None:
+        """0: flash the chosen images; 1: automatic verification."""
+        index = 1 if index == 1 else 0
+        self.mode_switch.setCurrentIndex(index)
+        self.views.setVisible(index == 0)
+        self.footer.setVisible(index == 0)
+        self.flows.setVisible(index == 1)
+        self.title.setText(self.MODES[index][0])
+        self.subtitle.setText(self.MODES[index][1])
+
+    def _flow_images(self) -> list[dict]:
+        """The images a flow's "使用烧录页的镜像" stands for; ToolError when a BIN has no address."""
+        return self.image_specs() if self._path else []
 
     # building
 
@@ -1759,6 +2012,11 @@ class DevicePage(Page):
             )
         )
         outer.addWidget(frame)
+        self.debug = GdbCard()  # The GDB service on this connection (docs/debug-api.md#界面).
+        outer.addWidget(self.debug)
+        self.console = OpenOcdConsole()  # Shown with the OpenOCD backend only.
+        self.console.hide()
+        outer.addWidget(self.console)
         regions, regions_layout = card("内存布局", spacing=10)
         self.regions = flat_table(["区域", "类型", "起始地址", "结束地址", "大小", "擦除块"])
         regions_layout.addWidget(self.regions)

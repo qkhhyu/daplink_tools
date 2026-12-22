@@ -6,8 +6,10 @@ import uuid
 from dataclasses import dataclass
 
 from daplink_tools.backends.base import Backend
+from daplink_tools.debug.gdb import GdbService
 from daplink_tools.rtt.controller import RttController
 
+from . import ownership
 from .backup import load_backup
 from .diagnostics import read_mmio, take_snapshot
 from .images import image_specs, inspect_images, load_image, load_images
@@ -37,13 +39,28 @@ PAUSING_COMMANDS = {
     "prepare",
     "core_snapshot",
     "read_mmio",
+    "openocd_command",
 }
+OPENOCD_NOT_ACTIVE = "OPENOCD_NOT_ACTIVE"
 RUNNING_STATES = {"RUNNING", "SLEEPING"}  # States read_ranges(halt=true) pauses and resumes afterwards.
 EXECUTE_MESSAGES = {
     "program": "写入及逐字节读回校验通过",
     "write": "写入及逐字节读回校验通过",
     "restore": "恢复完成，逐字节读回校验通过",
 }
+
+
+def transport_lost(backend, error: Exception) -> bool:
+    """Whether the probe or the backend process went away (each backend knows its own errors).
+
+    A file a command reads or writes fails with an OSError that names it; that is not the probe.
+    """
+    if isinstance(error, OSError) and getattr(error, "filename", None) is not None:
+        return False
+    try:
+        return bool(backend.is_transport_error(error))
+    except Exception:
+        return False
 
 
 @dataclass(frozen=True)
@@ -68,6 +85,8 @@ class OperationService:
         self._prepared: dict[str, PreparedOperation] = {}
         self.rtt = RttController(backend, emit)
         self.watch = WatchSampler(backend, emit)
+        self.gdb = GdbService(backend, emit)
+        self.serial = None  # The worker's SerialManager, for flows with serial sources.
 
     def _require_connected(self) -> None:
         if not self.backend.connected:
@@ -403,6 +422,10 @@ class OperationService:
             raise
 
     def dispatch(self, command: str, params: dict, ctx: OperationContext) -> dict:
+        # While the GDB service runs its client owns the target (docs/debug-api.md#目标所有权).
+        ownership.check(self.gdb.owner, command)
+        if command.startswith("gdb_"):
+            return self._gdb(command, params, ctx)
         if command.startswith("rtt_"):
             if command == "rtt_start":
                 return self.rtt.start(params)
@@ -423,6 +446,7 @@ class OperationService:
         if command.startswith("watch_"):
             return self._watch(command, params)
         if command in {"connect", "disconnect"}:
+            self.gdb.stop("disconnect")
             self.rtt.stop(command)
             self.watch.stop(command)
         pausing = command in PAUSING_COMMANDS
@@ -436,6 +460,85 @@ class OperationService:
         finally:
             self.rtt.operation_finished(suspended, success)
             self.watch.operation_finished(watching, success, command)
+
+    def _gdb(self, command: str, params: dict, ctx: OperationContext) -> dict:
+        if command == "gdb_status":
+            return self.gdb.status()
+        if command == "gdb_stop":
+            return self.gdb.stop("user", read_state=True)
+        if command == "gdb_start":
+            self._require_connected()
+            watch = {**self.watch.status(), "enabled": self.watch.active}  # Paused counts as in use.
+            return self.gdb.start(params, ctx, {"rtt": self.rtt.status(), "watch": watch})
+        raise ToolError(f"不支持的 GDB 服务命令：{command}")
+
+    def flow_run(self, params: dict, ctx: OperationContext) -> dict:
+        """Run a flow; its outcome is the report, not an error (docs/flow-api.md#运行-flow_run)."""
+        import os
+
+        from daplink_tools.flow.host import WorkerFlowHost
+        from daplink_tools.flow.runner import FlowRunner
+
+        if not isinstance(params, dict):
+            raise ToolError("flow_run 的参数须为对象")
+        unknown = sorted(set(params) - {"flow", "base_dir", "report_dir", "ports"})
+        if unknown:
+            raise ToolError(f"未知的 flow_run 参数：{'、'.join(unknown)}")
+        base_dir = params.get("base_dir")
+        if not isinstance(base_dir, str) or not os.path.isabs(base_dir) or not os.path.isdir(base_dir):
+            raise ToolError("base_dir 须为已存在目录的绝对路径")
+        report_dir = params.get("report_dir")
+        if not isinstance(report_dir, str) or not report_dir.strip():
+            raise ToolError("请指定报告目录 report_dir")
+        ports = params.get("ports") or {}
+        if not isinstance(ports, dict) or any(
+            not isinstance(key, str) or not isinstance(value, str) or not value.strip()
+            for key, value in ports.items()
+        ):
+            raise ToolError("ports 须为“来源名: 端口名”的对象")
+        host = WorkerFlowHost(self, ctx, transport_lost, ports)
+        runner = FlowRunner(params.get("flow"), host, base_dir=base_dir, report_dir=report_dir, emit=ctx.emit)
+        sources = runner.flow["sources"]
+        bad = sorted(name for name in ports if (sources.get(name) or {}).get("kind") != "serial")
+        if bad:
+            raise ToolError(f"ports 中的 {'、'.join(bad)} 不是流程的串口来源")
+        self._require_connected()
+        report = runner.run()
+        if (report.get("reason") or {}).get("code") == "FLOW_TRANSPORT_ERROR":
+            # As for a single command: the session is gone (the worker reports connected: false).
+            self.connection_lost()
+            try:
+                self.backend.disconnect()
+            except Exception:
+                pass
+        return report
+
+    def _discover(self, params: dict) -> dict:
+        """Probes and drivers; with the OpenOCD backend available, ``openocd.executable`` names its program."""
+        openocd = params.get("openocd") if isinstance(params, dict) else None
+        if openocd is not None and not isinstance(openocd, dict):
+            raise ToolError("discover 的 openocd 参数须为对象")
+        executable = (openocd or {}).get("executable") or ""
+        if not isinstance(executable, str):
+            raise ToolError("OpenOCD 程序路径须为文本")
+        if getattr(self.backend, "openocd", None) is not None:  # The worker's router (backends/router.py)
+            return self.backend.discover(executable.strip())
+        return self.backend.discover()
+
+    def _openocd_command(self, params: dict) -> dict:
+        """One console command (docs/debug-api.md#控制台-openocd_command); also while GDB has the target."""
+        console = getattr(self.backend, "console", None)
+        if console is None or not self.backend.connected:
+            raise ToolError("当前没有通过 OpenOCD 连接", code=OPENOCD_NOT_ACTIVE)
+        return console(params.get("command") if isinstance(params, dict) else None)
+
+    def connection_lost(self) -> None:
+        """The probe or the backend went away under a command: the GDB service ends first."""
+        if self.gdb.running:
+            try:
+                self.gdb.stop("transport_error")
+            except Exception:
+                pass
 
     def _watch(self, command: str, params: dict) -> dict:
         if command == "watch_start":
@@ -453,10 +556,12 @@ class OperationService:
     # --- the worker's idle loop: RTT capture and the variable watch, whichever is due first ---------
 
     def wait_timeout(self) -> float | None:
-        due = [t for t in (self.rtt.wait_timeout(), self.watch.wait_timeout()) if t is not None]
+        timeouts = (self.rtt.wait_timeout(), self.watch.wait_timeout(), self.gdb.wait_timeout())
+        due = [t for t in timeouts if t is not None]
         return min(due) if due else None
 
     def poll(self) -> None:
+        self.gdb.poll()  # Returns at once unless its 200 ms are up; RTT and the watch are stopped then.
         rtt, watch = self.rtt.wait_timeout(), self.watch.wait_timeout()
         pollers = [self.rtt, self.watch]
         if watch is not None and (rtt is None or watch < rtt):
@@ -466,13 +571,14 @@ class OperationService:
 
     def shutdown(self) -> None:
         try:
+            self.gdb.shutdown()
             self.watch.shutdown()
         finally:
             self.rtt.shutdown()
 
     def _dispatch(self, command: str, params: dict, ctx: OperationContext) -> dict:
         if command == "discover":
-            found = self.backend.discover()
+            found = self._discover(params)
             return {
                 "probe_schema": PROBE_SCHEMA,
                 "backend": DEFAULT_BACKEND,
@@ -494,6 +600,10 @@ class OperationService:
         if command == "discard":
             self._prepared.clear()
             return {}
+        if command == "flow_run":
+            return self.flow_run(params, ctx)
+        if command == "openocd_command":
+            return self._openocd_command(params)
         self._require_connected()
         if command == "execute":
             return self.execute(params.get("token", ""), ctx)

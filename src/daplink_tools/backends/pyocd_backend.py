@@ -15,7 +15,14 @@ from daplink_tools.core.models import (
     Segment,
     ToolError,
 )
-from daplink_tools.core.probes import BUSY, TARGET_CONNECT_FAILED, details, probe_key, type_name
+from daplink_tools.core.probes import (
+    BUSY,
+    TARGET_CONNECT_FAILED,
+    details,
+    probe_key,
+    require_backend,
+    type_name,
+)
 
 from .probe_registry import ProbeRegistry
 
@@ -121,6 +128,7 @@ class PyOcdBackend:
     def connect(self, config: ConnectionConfig) -> dict:
         from pyocd.core.session import Session
 
+        require_backend(config)  # OpenOCD connections go to the OpenOCD backend (backends/router.py).
         self.disconnect()
         probe = self.registry.resolve(config.probe_type, config.probe_id)
         options = {
@@ -249,6 +257,7 @@ class PyOcdBackend:
                 "watch",
                 "core_snapshot",
                 "read_mmio",
+                "gdb",
                 *STORAGE_CAPABILITIES,
             ],
             "svd": self._svd(),
@@ -408,6 +417,18 @@ class PyOcdBackend:
                     break
             else:
                 raise ToolError(f"{self._region_name(region)} 的烧写页缓冲区无法安全放入目标 RAM，已阻止烧录")
+
+    def gdb_server(self, port: int, local_only: bool, ctx: OperationContext):
+        """pyOCD's GDB server on this session (docs/debug-api.md#pyocd-后端).
+
+        The page buffers get the same fix as programming first, so GDB's ``load`` works too.
+        """
+        from daplink_tools.debug.gdb import require_free_port
+        from daplink_tools.debug.pyocd_server import PyOcdGdbServer
+
+        require_free_port(port, local_only)
+        self._prepare_flash(ctx)
+        return PyOcdGdbServer(self.session, port, local_only)
 
     def program(self, segments: tuple[Segment, ...], preserve: bool, ctx: OperationContext) -> None:
         from pyocd.flash.loader import MemoryLoader

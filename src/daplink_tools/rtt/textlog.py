@@ -256,15 +256,11 @@ class Line:
     channel: int | None
     text: str = ""
     last: float = 0
+    column: str | None = None  # Five characters replacing the channel column (serial logs have no channel).
 
     def format(self) -> str:
-        return (
-            stamp(self.time, date=True)
-            + "  "
-            + channel_column(self.direction, self.channel)
-            + self.text
-            + "\n"
-        )
+        column = channel_column(self.direction, self.channel) if self.column is None else self.column
+        return stamp(self.time, date=True) + "  " + column + self.text + "\n"
 
 
 class TextLog:
@@ -287,7 +283,14 @@ class TextLog:
                     continue
                 while len(line.text) > MAX_LINE:
                     lines.append(
-                        Line(line.time, line.direction, line.channel, line.text[:MAX_LINE], line.last)
+                        Line(
+                            line.time,
+                            line.direction,
+                            line.channel,
+                            line.text[:MAX_LINE],
+                            line.last,
+                            line.column,
+                        )
                     )
                     line.text = line.text[MAX_LINE:]
                 if line.text:
@@ -312,15 +315,28 @@ class TextLog:
             lines = self.flush()
             lines.append(Line(time, direction, channel, event["text"]))
             return lines
-        text = event.get("text", "").replace("\r", "")
-        line = self.pending.setdefault(key, Line(time, direction, channel, last=now))
+        return self.text(key, time, direction, channel, event.get("text", ""), now)
+
+    def text(
+        self,
+        key: tuple,
+        time: datetime,
+        direction: str,
+        channel: int | None,
+        text: str,
+        now: float,
+        column=None,
+    ) -> list[Line]:
+        """Add decoded text to the line of ``key``; CR is dropped, LF ends a line. Returns complete lines."""
+        text = text.replace("\r", "")
+        line = self.pending.setdefault(key, Line(time, direction, channel, last=now, column=column))
         line.last = now
         text = _CONTROL.sub(
             "", "".join(span[0] for span in self.ansi.setdefault(key, AnsiState()).feed(text))
         )
         lines = []
         for char in text:
-            line = self.pending.setdefault(key, Line(time, direction, channel, last=now))
+            line = self.pending.setdefault(key, Line(time, direction, channel, last=now, column=column))
             if char == "\n":
                 line = self.pending.pop(key)
                 if line.text or key not in self._split_end:

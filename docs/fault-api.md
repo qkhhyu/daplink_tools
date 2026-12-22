@@ -1,6 +1,6 @@
 # 故障与寄存器接口约定
 
-状态：F4 接口 v1 草案（批次 A，2026-12-21）：只有本文、样例和示例 SVD，尚未实现。字段含义有变化时，先改本文和样例。功能范围和完成标准见 [开发计划](development-plan.md) 的 F4 行。ELF 的加载、符号和行号与 F3 共用，见 [变量观察接口](watch-api.md#elf)。
+状态：F4 接口 v1。批次 A（2026-12-21）、B、C 和 D 的模拟部分（2026-12-22）完成，实机待验证（见 [实机待验证](#实机待验证)）。字段含义有变化时，先改本文和样例。功能范围和完成标准见 [开发计划](development-plan.md) 的 F4 行。ELF 的加载、符号和行号与 F3 共用，见 [变量观察接口](watch-api.md#elf)。
 
 样例：[examples/fault-api.json](../examples/fault-api.json)；示例 SVD：[examples/sample-device.svd](../examples/sample-device.svd)；示例固件与 F3 相同（[examples/sample-firmware](../examples/sample-firmware/)）。快照中的代码地址、指令、行号和 CFI 取自 sample.elf；寄存器和栈按这些代码构造，每个保存的 LR 都是真实 BL 指令的返回地址，预期的回溯已按 ELF 的 CFI 核对。样例的 `report` 只列测试要比较的字段。结果中的数值一律为十进制整数；请求中的地址与 `read` 一样，也可以写成 `0x` 开头的字符串。本文中的十六进制只为阅读方便。worker 的 JSON 行协议仍是 `protocol=1`，本期只新增命令。
 

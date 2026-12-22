@@ -17,7 +17,7 @@ from .errors import ToolError
 PROBE_SCHEMA = 2  # Discovery format with drivers and typed probes; absent means CMSIS-DAP only.
 DEFAULT_BACKEND = "pyocd"
 DEFAULT_PROBE_TYPE = "cmsisdap"  # Connections saved before probe types existed were CMSIS-DAP.
-BACKENDS = ("pyocd",)
+BACKENDS = ("pyocd", "openocd")  # openocd: docs/debug-api.md
 PROBE_TYPES = ("cmsisdap", "jlink")
 TYPE_NAMES = {"cmsisdap": "CMSIS-DAP", "jlink": "J-Link"}
 DRIVER_STATES = ("available", "missing_dependency", "load_failed", "unsupported")
@@ -60,6 +60,16 @@ def identity(data: dict) -> tuple[str, str]:
     if not isinstance(probe_type, str) or probe_type not in PROBE_TYPES:
         raise ToolError(f"不支持的探针类型：{probe_type}", code=TYPE_UNSUPPORTED, details=info)
     return backend, probe_type
+
+
+def require_backend(config, backend: str = DEFAULT_BACKEND) -> None:
+    """A backend serves only connections that name it; the worker's router sends each one its own."""
+    if config.backend != backend:
+        raise ToolError(
+            f"不支持的后端：{config.backend}",
+            code=BACKEND_UNSUPPORTED,
+            details=details(config.probe_type, config.probe_id, config.backend),
+        )
 
 
 def descriptor(

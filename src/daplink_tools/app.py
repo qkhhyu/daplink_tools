@@ -4,6 +4,7 @@ import argparse
 import sys
 
 WORKER_FLAG = "--worker"
+OPENOCD_SIM_FLAG = "--openocd-sim"  # Hidden: the simulated OpenOCD of demo mode (backends/openocd_sim.py)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -11,12 +12,17 @@ def main(argv: list[str] | None = None) -> int:
 
     The worker is the same program started with ``--worker``. That keeps it reachable from a
     packaged executable, where ``python -m`` does not exist. Qt is never imported on that path.
+    Demo mode's simulated OpenOCD is reached the same way, with ``--openocd-sim``.
     """
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == [WORKER_FLAG]:
         from .worker import main as worker_main
 
         return worker_main(argv[1:])
+    if argv[:1] == [OPENOCD_SIM_FLAG]:
+        from .backends.openocd_sim import main as openocd_sim_main
+
+        return openocd_sim_main(argv[1:])
     return run_gui(argv)
 
 

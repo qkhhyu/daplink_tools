@@ -33,3 +33,13 @@ def default_watch_dir() -> Path:
 def default_snapshot_dir() -> Path:
     """Fault snapshots (docs/fault-api.md#快照文件); created when the first snapshot is saved."""
     return tool_root() / "snapshots"
+
+
+def default_serial_dir() -> Path:
+    """Serial port logs (docs/serial-api.md#记录); beside the RTT logs, created on the first open."""
+    return tool_root() / "serial"
+
+
+def default_report_dir() -> Path:
+    """Reports of automated checks (docs/flow-api.md); created by the first run."""
+    return tool_root() / "reports"

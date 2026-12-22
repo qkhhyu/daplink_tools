@@ -33,6 +33,10 @@ class WorkerClient(QObject):
     progress = Signal(str, int)
     rtt_event = Signal(dict)
     watch_event = Signal(dict)
+    # serial_* events, and results and errors of serial_* requests (docs/serial-api.md#调度).
+    serial_event = Signal(dict)
+    flow_event = Signal(dict)  # flow_step of the running flow_run (docs/flow-api.md)
+    debug_event = Signal(dict)  # gdb_* and openocd_* (docs/debug-api.md)
 
     def __init__(self, demo: bool = False, parent=None, scenario: str = ""):
         super().__init__(parent)
@@ -76,6 +80,17 @@ class WorkerClient(QObject):
         self._write({"id": task_id, "command": command, "params": params or {}})
         return True
 
+    def serial_request(self, command: str, params: dict | None = None) -> str | None:
+        """Send a serial_* request beside the foreground task; its answer arrives on ``serial_event``.
+
+        Returns the request ID, or None when the worker is not ready.
+        """
+        if not self.ready:
+            return None
+        task_id = uuid.uuid4().hex
+        self._write({"id": task_id, "command": command, "params": params or {}})
+        return task_id
+
     def cancel(self) -> None:
         if self._active:
             self._write({"command": "cancel", "target_id": self._active[0]})
@@ -104,6 +119,16 @@ class WorkerClient(QObject):
             self.rtt_event.emit(event)
         elif isinstance(kind, str) and kind.startswith("watch_"):
             self.watch_event.emit(event)
+        elif isinstance(kind, str) and kind.startswith("serial_"):
+            self.serial_event.emit(event)
+        elif kind in {"result", "error"} and str(event.get("command", "")).startswith("serial_"):
+            self.serial_event.emit(event)  # Serial requests run beside the foreground task.
+        elif kind == "flow_step":
+            self.flow_event.emit(event)
+        elif isinstance(kind, str) and kind.startswith(("gdb_", "openocd_")):
+            if kind == "openocd_state" and event.get("state") == "exited":
+                self.connection_changed.emit(False)
+            self.debug_event.emit(event)
         elif kind == "ready":
             if event.get("protocol") != 1:
                 self.log.emit("ERROR", "工作进程协议版本不匹配")

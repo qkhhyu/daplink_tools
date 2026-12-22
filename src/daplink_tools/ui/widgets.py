@@ -374,7 +374,9 @@ class ElidedLabel(QLabel):
 
     def _elide(self) -> None:
         width = max(10, self.width())
-        super().setText(self.fontMetrics().elidedText(self._full, self._mode, width))
+        text = self.fontMetrics().elidedText(self._full, self._mode, width)
+        # A lone "…" tells nothing: show nothing then (the tooltip keeps the whole text).
+        super().setText("" if text == "\u2026" and self._full != text else text)
 
 
 class Banner(QFrame):

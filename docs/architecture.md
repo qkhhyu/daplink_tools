@@ -6,7 +6,7 @@
 
 | 路径 | 职责 |
 | --- | --- |
-| `app.py` | 唯一入口：默认启动窗口；`--worker` 启动硬件工作进程，该路径不导入 Qt；`--demo --demo-scenario` 选择模拟探针场景 |
+| `app.py` | 唯一入口：默认启动窗口；`--worker` 启动硬件工作进程，该路径不导入 Qt；`--demo --demo-scenario` 选择模拟探针场景；隐藏的 `--openocd-sim` 运行模拟 OpenOCD 进程 |
 | `ui/main_window.py` | 窗口、操作流程编排（自动查找 / 连接 → 操作）、确认、状态、设置与项目配置；RTT 命令、事件分发和发送队列 |
 | `ui/pages.py` | 连接栏、烧录（单文件卡与多镜像列表）、内存、擦除、设备页面与确认对话框；只产生操作请求 |
 | `ui/backup_page.py` | 备份页：新建备份的区域与范围、备份列表与完整性、所选备份的分段勾选；只产生请求，文件工作由窗口交给后台线程 |
@@ -17,13 +17,16 @@
 | `ui/rtt_transcript.py` | 无 Qt 的 RTT 显示模型：按通道拼行、ANSI 颜色与日志级别、显示历史上限、过滤和当前视图导出格式 |
 | `ui/watch_page.py` | 变量页：ELF 选择与搜索、观察项表格（表达式、符号表项、手动地址）、采样状态与烧录后的提示、显示历史、记录开关与目录；ELF 解析和记录写出在后台线程进行，只向窗口产生请求 |
 | `ui/diagnostics_page.py` | 诊断页：故障部分读取或打开快照、后台分析、分卡片的报告（结论、故障寄存器、异常栈帧、可展开依据的回溯、ELF 核对）、保存与导出；外设部分按 SVD 列出外设和寄存器、字段解码、按需读取与副作用确认；只向窗口产生请求 |
+| `ui/serial_page.py` | 串口终端页：在 RTT 终端页的基础上换成端口、波特率、打开 / 关闭和串口设置（线路、文本、日志文件）；与 RTT 页由“RTT / 串口”切换，各自在后台接收 |
+| `ui/flow_panel.py` | 烧录页的自动验证部分：流程草稿（项目配置的 `flows`）、步骤与来源的表单、逐步状态、结果与报告、导入导出；提交前把“使用烧录页的镜像”换成具体文件 |
+| `ui/debug_panel.py` | 设备页的调试服务卡片（GDB 端口、状态、客户端、GDB 命令与 Cortex-Debug 片段）和 OpenOCD 控制台 |
 | `ui/watch_chart.py` | 变量曲线：有上限的显示历史（按采样数丢弃最早的）、随时间和数组波形两种视图、按行固定的线条颜色、线尾标注、十字线；坐标轴改范围前先放大刻度间隔 |
 | `ui/rtt_export.py` | 无 Qt 的完整日志导出：按顺序合并一次采集的文本日志分卷，没有文本日志时经 `rtt/textlog.py` 由 JSONL 生成；页面在后台线程调用 |
 | `ui/widgets.py` | 横幅、标记、分段切换、弹窗、居中列布局、内存位置条、虚拟 HEX 表格、日志面板 |
 | `ui/inspector.py` | 在后台线程解析固件文件（单个或多镜像，多镜像报告重叠），供烧录页预览；不访问探针 |
 | `ui/icons.py` / `ui/theme.py` | 按主题着色的矢量图标；浅色 / 深色主题、QSS 与调色板 |
 | `ui/client.py` | 以 `--worker` 启动工作进程、QProcess 生命周期、UTF-8 JSON 行收发、单任务约束、取消；`error_detail` 在 `failed` 之前转发完整错误事件（code、details） |
-| `worker.py` | 协议入口、串行任务与 RTT 轮询、变量采样的调度、日志事件（过滤已知无害的 pyOCD 警告）、异常分类与清理；错误事件带 `code` 和 `details` |
+| `worker.py` | 协议入口、串行任务与 RTT 轮询、变量采样的调度、日志事件（过滤已知无害的 pyOCD 警告）、异常分类与清理；错误事件带 `code` 和 `details`；串口命令在单独的线程执行，不排在目标任务之后；后端为 `BackendRouter` |
 | `core/events.py` | 异步协议输出、RTT 数据队列上限与显示丢包提示；不访问硬件 |
 | `core/models.py` | 配置（连接身份 backend / probe_type / probe_id）、区域、数据段、擦除单元、参数校验、取消上下文 |
 | `core/errors.py` | `ToolError`（可带错误码和 details）与 `Cancelled` |
@@ -40,17 +43,25 @@
 | `core/diagnostics.py` | worker 中的 `core_snapshot` 与 `read_mmio`：参数检查、暂停与只恢复自己暂停的 CPU、系统寄存器与非安全别名、栈和代码的读取范围、读不到的原因 |
 | `core/fault.py` | 无 Qt 的故障分析：种类与异常、故障寄存器逐位、异常栈帧、位置与反汇编（capstone，随 pyOCD 安装，缺少时只没有指令）、ELF 核对、文本报告；快照文件的写出与读取（`SNAPSHOT_INVALID`） |
 | `core/unwind.py` | 无 Qt 的回溯：按 `.debug_frame` 的 CFI 逐帧展开，经过 EXC_RETURN 进入异常栈帧，栈内容不够、CFA 不增大或返回地址无效时停止并说明原因，不猜测 |
+| `core/ownership.py` | 目标所有权：GDB 服务运行期间放行的命令，其余返回 `TARGET_OWNED_BY_GDB` |
 | `core/svd.py` | 无 Qt 的 SVD 解析（标准库 XML）：派生、数组、簇、继承的 size/access/reset、三种位写法、枚举；外设按需展开为扁平的寄存器表；读取 pyOCD 自带的 SVD 包（`SVD_INVALID`） |
 | `rtt/config.py` / `rtt/memory.py` | RTT 参数和 ELF 符号、控制块校验、增量扫描、环形缓冲读写 |
 | `rtt/controller.py` / `rtt/recording.py` | 长期采集状态机、通道解码、原探针重连、文本/JSONL 分卷与保留生命周期 |
 | `rtt/textlog.py` | 无 Qt 的日志拼行、ANSI 处理、提示文案和文件行格式；完整日志导出已复用，终端显示仍用 `ui/rtt_transcript.py`，尚未迁移 |
 | `rtt/cli.py` | 无 Qt 的 RTT 命令行入口，复用相同 service；`--probe-type` 选择驱动 |
+| `serialport/` | 无 Qt 的串口：端口列表与探针匹配（`ports.py`）、设置（`config.py`）、会话的读线程、解码、发送和断开后重新打开（`session.py`）、多个端口与命令分发（`manager.py`）、日志文件头与状态行（`textlog.py`，记录复用 `rtt/recording.py`）；pyserial 只在列出或打开真实端口时导入 |
+| `flow/` | 无 Qt 的自动验证：流程校验（`schema.py`，封闭的步骤和字段）、按行匹配与失败条件（`matcher.py`）、逐步执行、超时、取消和快照（`runner.py`）、在 worker 中接 RTT、串口和烧录（`host.py`）、报告文件（`report.py`）、命令行 `daplink-flow`（`cli.py`） |
+| `debug/gdb.py` / `debug/pyocd_server.py` | GDB 服务的状态、端口检查、客户端跟踪和 `gdb_state` 事件；pyOCD 的 GDBServer 在当前 Session 上运行 |
 | `backends/base.py` | 后端结构化 Protocol；`sample(reads)` 一次读取 CPU 状态和多个内存范围，供变量采样使用；`core_info`、`read_core_registers`、`read_mmio`、`security_state` 供故障快照和外设读取使用 |
 | `backends/probe_registry.py` | pyOCD 探针驱动注册表（CMSIS-DAP、J-Link）：各驱动独立报告状态和枚举，按完整身份精确解析；一个驱动失败不影响另一个 |
 | `backends/pyocd_backend.py` | 经注册表发现和选择探针、Session（J-Link 不供电、不弹窗）、Flash 算法与目标控制；占用与目标连接失败分别给出错误码 |
+| `backends/router.py` | 后端路由：按连接设置把请求交给 pyOCD（或模拟）后端或 OpenOCD 后端，切换时先让另一个释放探针；发现结果加上 OpenOCD 驱动、每个探针可用的后端和被 OpenOCD 占用的探针 |
+| `backends/openocd_process.py` / `backends/openocd_backend.py` | OpenOCD 进程（启动参数、Tcl 端口、输出归类、Windows 作业对象、关闭与强制结束）和实现后端契约的适配器（命令探测、flash bank 决定能力、内存与寄存器、RTT、GDB 端口、控制台） |
+| `backends/openocd_sim.py` | 模拟 OpenOCD 进程：同样的命令行和 Tcl 协议，九种场景，不访问硬件 |
+| `backends/demo_gdb.py` / `backends/demo_uart.py` | 模拟后端的 GDB 远程协议服务和模拟串口 `SIM-UART0`（输出跟随模拟目标） |
 | `backends/demo.py` | 内存模拟探针，支持相同工作流；场景模拟混合类型、缺少 J-Link 软件库、占用、重复序列号和无探针；`fault` 场景的目标停在 UsageFault（数据在 `backends/demo_fault.py`） |
 | `settings.py` | JSON 项目预设读写 |
-| `paths.py` | 工具根目录与默认 RTT 日志、备份、变量记录、故障快照位置，源码和打包运行均不依赖启动工作目录 |
+| `paths.py` | 工具根目录与默认 RTT 日志、串口日志、备份、变量记录、故障快照、自动验证报告位置，源码和打包运行均不依赖启动工作目录 |
 | `scripts/preview_ui.py` | 使用模拟后端生成实际桌面界面截图 |
 
 ## 通信和任务生命周期
@@ -60,16 +71,16 @@ UI 表单 → WorkerClient → QProcess stdin JSON行
                             ↓
                       OperationService
                             ↓
-                       Backend Protocol
+                     BackendRouter（Backend Protocol）
                      ↙                 ↘
-             PyOcdBackend           DemoBackend
+      PyOcdBackend / DemoBackend    OpenOcdBackend → OpenOCD 进程（Tcl）
                             ↓
              stdout JSON行 → 进度 / 日志 / 结果 / 错误
 ```
 
 每个请求具有唯一任务 ID。工作进程启动先返回 `ready`，请求结果为 `result` 或 `error`；stdout 只传协议，库的其它输出进入 stderr。Qt 使用事件驱动读取两个管道，并以增量方式处理 UTF-8，硬件等待不会阻塞 UI 主线程。
 
-目前命令为 `discover`、`inspect`、`connect`、`disconnect`、`info`、`read`、`read_ranges`、`verify`、`prepare`、`execute`、`discard`、`control`，以及 `rtt_start`、`rtt_stop`、`rtt_pause`、`rtt_resume`、`rtt_status`、`rtt_send`、`rtt_record` 和 `watch_start`、`watch_pause`、`watch_resume`、`watch_stop`、`watch_status`，以及 `core_snapshot`、`read_mmio`。`cancel` 由输入线程处理，不排在正在执行的长任务之后；`shutdown` 在空闲时停止采集、关闭 Session 后退出。
+目前命令为 `discover`、`inspect`、`connect`、`disconnect`、`info`、`read`、`read_ranges`、`verify`、`prepare`、`execute`、`discard`、`control`，以及 `rtt_start`、`rtt_stop`、`rtt_pause`、`rtt_resume`、`rtt_status`、`rtt_send`、`rtt_record` 和 `watch_start`、`watch_pause`、`watch_resume`、`watch_stop`、`watch_status`，以及 `core_snapshot`、`read_mmio`，以及 `serial_ports`、`serial_open`、`serial_close`、`serial_set`、`serial_send`、`serial_status`、`serial_record`、`flow_run`、`gdb_start`、`gdb_stop`、`gdb_status`、`openocd_command`。`cancel` 由输入线程处理，不排在正在执行的长任务之后；`shutdown` 在空闲时停止采集、关闭 Session 后退出。
 
 客户端任一时刻只允许一个有限任务。RTT 启动请求返回后持续在 worker 空闲时轮询，不占用客户端 busy；无任务 ID 的 `rtt_*` 事件通过 `WorkerClient.rtt_event` 分发。stdout 由独立输出线程写入，最多暂存 256 个 RTT 数据事件，消费者过慢时汇总显示缺口，不丢命令结果；本地记录先于事件交付。启动只枚举探针，加载设置或项目配置都不会连接目标。工作进程保有连接，修改探针、芯片、时钟、Pack 或复位设置需要断开后重新连接。
 
@@ -117,6 +128,16 @@ Flash 编程只使用 sector 策略，不允许 `auto` 隐式选择全擦。`kee
 
 `read_mmio` 用指定宽度逐个读取寄存器，不暂停 CPU，单个失败写在结果里。读哪些由界面按 SVD 决定：只写的不读，有读取副作用的经用户确认后才读。两个命令都排在前台任务中，执行前后与 `read` 一样暂停和恢复 RTT、变量采样。窗口以附加方式连接，不复位、不暂停目标，以免破坏故障现场。
 
+## 串口、自动验证与调试服务
+
+字段和格式见 [串口接口](serial-api.md)、[自动验证接口](flow-api.md) 和 [调试服务接口](debug-api.md)，界面见 [桌面界面设计](ui-design.md#串口终端)。
+
+串口由 worker 持有但与目标会话无关：串口命令在单独的线程执行，不进入目标任务队列，烧录等长任务进行时照常收发。每个端口一个读线程，数据经同一个输出队列发出，过多时汇总为 `serial_gap`，不影响 RTT 和命令结果。
+
+`flow_run` 是普通前台任务。`flow/runner.py` 只认流程约定中的步骤，经 `flow/host.py` 调用已有的烧录（`prepare` / `execute` 的同一套检查和读回校验）、复位、RTT 采集和串口会话，在同一条时间线上匹配各来源的行；结束时停止自己启动的 RTT、关闭自己打开的端口。命令行 `daplink-flow` 在本进程中使用同一个 OperationService。
+
+`core/ownership.py` 决定 GDB 服务运行期间哪些命令可以执行。pyOCD 后端在当前 Session 上运行 pyOCD 的 GDBServer，模拟后端有自己的 GDB 远程协议服务；OpenOCD 后端以附加方式重启 OpenOCD 进程来打开或关闭 GDB 端口。断开连接和 worker 退出时服务随之结束。
+
 ## pyOCD 适配与取消边界
 
 pyOCD 当前固定为 0.45.1。Session 显式设置 `auto_unlock=False`、`resume_on_disconnect=False`、`dap_protocol="swd"`，关闭寄存器与内存缓存、禁止从 ELF 替代真实读回，并禁用项目配置自动加载。会话的项目目录为空的临时目录，避免隐式执行工作目录下的 `pyocd_user.py`。
@@ -133,16 +154,16 @@ Flash 算法运行中不会从进度回调抛出取消异常。取消会等待�
 
 新增页面仅提交领域命令；新操作应先增加领域校验与服务方法，再增加后端能力及 UI。硬件适配器不调用 QMessageBox，也不直接更新控件。`info.capabilities` 用于界面按钮启用，避免后续后端暴露未实现的操作。
 
-OpenOCD 应实现相同后端契约，由适配器管理其进程与 Tcl 通道，不另起一个争抢相同 USB 探针的独立“工具页”。RTT 已作为同一 worker 管理的长期采集任务接入，复用 backend 的 RAM 读写和内存图，不直接依赖 pyOCD。前台 prepare、execute、read、verify、control 自动暂停采集，成功后重新定位；失败或取消保持暂停，用户手动暂停也不会被自动恢复。RTT 不主动 halt/reset/resume CPU；重连只以 attach 打开原探针，显式连接/断开则停止采集。完整协议和边界见 [RTT 后端](rtt-backend.md)。
+OpenOCD 实现相同的后端契约，由适配器管理其进程与 Tcl 通道，不另起一个争抢相同 USB 探针的独立“工具页”；`BackendRouter` 保证同一时刻只有一个后端持有探针。RTT 已作为同一 worker 管理的长期采集任务接入，复用 backend 的 RAM 读写和内存图，不直接依赖 pyOCD。前台 prepare、execute、read、verify、control 自动暂停采集，成功后重新定位；失败或取消保持暂停，用户手动暂停也不会被自动恢复。RTT 不主动 halt/reset/resume CPU；重连只以 attach 打开原探针，显式连接/断开则停止采集。完整协议和边界见 [RTT 后端](rtt-backend.md)。
 
 后端契约中的 `is_transport_error()` 区分通信异常和内部程序错误，RTT 不再将所有异常都归为探针断线。内存层记录最后一次目标读写的方向、地址、长度，控制器在 `last_fault` 保存失败阶段、异常类型、时钟和堆栈，便于重连后排查。记录清理失败不会阻塞新采集；ANSI 解析遇到损坏序列在换行、长度或写出边界恢复，公共 `format_text_header()` 供实时日志和原始记录导出复用。
 
 指定记录目录后，采集开始即创建文本和/或 JSONL 文件。采集运行状态与文件保留状态分别管理：停止只关闭文件，保留文件列表、字节数和记录器对象，允许断开目标后通过 `rtt_record` 改名保留；下次开始和正常退出清理未保留文件。内部锁保护其它实例及停止后待保存的临时记录，改名失败的保留意愿可跨进程退出恢复。默认不删旧卷，空间不足只停止记录，不影响探针采集。桌面页面已接入这些记录事件和设置，见 [桌面界面设计](ui-design.md#rtt-终端页)。
 
-当前不提供 Recover、外设寄存器写入、多核选择、串口或 OpenOCD。RTT 已有后端、命令行和桌面终端页，见 [UI 接入说明](rtt-ui-integration.md) 和 [桌面界面设计](ui-design.md#rtt-终端页)。当前目标列表提供 pyOCD 内置目标，额外 Pack 可显式载入，复杂多核和 Secure 地址别名仍需专门适配。
+当前不提供 Recover、外设寄存器写入、多核选择，以及 GDB 与 RTT、变量采样同时使用。RTT 已有后端、命令行和桌面终端页，见 [UI 接入说明](rtt-ui-integration.md) 和 [桌面界面设计](ui-design.md#rtt-终端页)。当前目标列表提供 pyOCD 内置目标，额外 Pack 可显式载入，复杂多核和 Secure 地址别名仍需专门适配。
 
 ## 验证与发行边界
 
-自动化测试覆盖真实 Session 选项与精确探针匹配、探针驱动注册表（驱动隔离、缺少 J-Link 软件库、重复序列号、占用与目标连接失败的错误码）、新旧发现格式与旧 worker 兼容、非法地址与配置区、稀疏 HEX、ELF 物理加载段、固件快照、擦除预览、未覆盖数据保留、查空、读写校验、取消边界、页缓冲布局、进程协议与 `--worker` 入口、Qt 操作流程、拖放、文件更新检测、设置与布局，以及 RTT 环形回绕、短写、跨包解码、重定位、重连、记录和背压，RTT 终端的拼行、过滤、导出、发送队列、日志文件设置与保存开关、完整日志导出和整窗流程；以及 HEX 解析与写出、备份写出与完整性检查、`read_ranges`、恢复计划与读回校验、比对算法与报告、多镜像重叠与烧录，备份、比对和多镜像的整窗流程；以及 ELF 索引与搜索、表达式解析与解码、采样节拍与合并发送、前台任务前后的暂停与继续、记录格式，变量页与整窗流程；以及故障分析的六个样例场景与构造的栈帧、CFI 回溯与停止原因、快照文件、SVD 解析（含 nrf54l15.svd）、快照的暂停与恢复规则、外设读取的检查与单项失败，诊断页与整窗流程。测试不连接真实硬件。
+自动化测试覆盖真实 Session 选项与精确探针匹配、探针驱动注册表（驱动隔离、缺少 J-Link 软件库、重复序列号、占用与目标连接失败的错误码）、新旧发现格式与旧 worker 兼容、非法地址与配置区、稀疏 HEX、ELF 物理加载段、固件快照、擦除预览、未覆盖数据保留、查空、读写校验、取消边界、页缓冲布局、进程协议与 `--worker` 入口、Qt 操作流程、拖放、文件更新检测、设置与布局，以及 RTT 环形回绕、短写、跨包解码、重定位、重连、记录和背压，RTT 终端的拼行、过滤、导出、发送队列、日志文件设置与保存开关、完整日志导出和整窗流程；以及 HEX 解析与写出、备份写出与完整性检查、`read_ranges`、恢复计划与读回校验、比对算法与报告、多镜像重叠与烧录，备份、比对和多镜像的整窗流程；以及 ELF 索引与搜索、表达式解析与解码、采样节拍与合并发送、前台任务前后的暂停与继续、记录格式，变量页与整窗流程；以及故障分析的六个样例场景与构造的栈帧、CFI 回溯与停止原因、快照文件、SVD 解析（含 nrf54l15.svd）、快照的暂停与恢复规则、外设读取的检查与单项失败，诊断页与整窗流程；以及串口（`loop://`、替身端口和模拟端口）、流程校验、匹配、运行、报告与命令行、GDB 服务（含本机装有 arm-none-eabi-gdb 时的连接）、OpenOCD 进程与后端（模拟进程的九种场景，本机装有 OpenOCD 时以 `noinit` 核对命令）、后端路由，串口页、自动验证和调试服务的整窗流程。测试不连接真实硬件。
 
-当前仍需用真实探针验证 nRF54L15 的双缓冲烧录（调整后的缓冲区）、全擦及配置区影响、读写一致性、不同 SWD 时钟、复位线、USB 断开、受保护目标连接失败行为；J-Link 的发现、连接、烧录、RTT、占用报错文本和未装软件库的提示也都还没有实机验证。备份、恢复、芯片比对和多镜像烧录同样只在模拟后端上验证，见 [开发计划](development-plan.md#f2-完成清单)。发行前记录探针型号、DAPLink 固件、芯片修订与依赖版本；版本锁文件是开发环境快照，不代表已经完成硬件认证。
+当前仍需用真实探针验证 nRF54L15 的双缓冲烧录（调整后的缓冲区）、全擦及配置区影响、读写一致性、不同 SWD 时钟、复位线、USB 断开、受保护目标连接失败行为；J-Link 的发现、连接、烧录、RTT、占用报错文本和未装软件库的提示也都还没有实机验证。备份、恢复、芯片比对和多镜像烧录同样只在模拟后端上验证，见 [开发计划](development-plan.md#f2-完成清单)；串口、自动验证、GDB 服务和 OpenOCD 后端的实机待验证项见 [开发计划](development-plan.md#f5-完成清单) 的 F5、F6 清单。发行前记录探针型号、DAPLink 固件、芯片修订与依赖版本；版本锁文件是开发环境快照，不代表已经完成硬件认证。

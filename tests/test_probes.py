@@ -23,7 +23,7 @@ def test_a_jlink_connection_keeps_its_type_and_complete_serial_number():
 @pytest.mark.parametrize(
     "fields, code",
     [
-        ({"backend": "openocd"}, "BACKEND_UNSUPPORTED"),
+        ({"backend": "probe-rs"}, "BACKEND_UNSUPPORTED"),
         ({"probe_type": "stlink"}, "PROBE_TYPE_UNSUPPORTED"),
         ({"probe_type": ""}, "PROBE_TYPE_UNSUPPORTED"),
         ({"probe_type": "JLINK"}, "PROBE_TYPE_UNSUPPORTED"),  # No case folding.

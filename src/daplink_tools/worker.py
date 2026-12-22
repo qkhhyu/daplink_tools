@@ -13,7 +13,8 @@ import traceback
 
 from .core.events import EventWriter
 from .core.models import Cancelled, OperationContext, ToolError
-from .core.service import OperationService
+from .core.service import OperationService, transport_lost
+from .serialport.manager import SerialManager
 
 # pyOCD warns "... is not in a secure state" when an nRF54L is *unlocked*, the normal development
 # state. Shown in the log it reads like a fault, so it is dropped (flash_daplink.bat did the same).
@@ -28,9 +29,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="daplink-tools --worker")
     parser.add_argument("--demo", action="store_true")
     parser.add_argument("--demo-scenario", default="mixed", help="模拟探针场景，只与 --demo 一起使用")
+    parser.add_argument("--openocd-scenario", default="normal", help=argparse.SUPPRESS)  # Tests only.
     args = parser.parse_args(argv)
     if args.demo_scenario != "mixed" and not args.demo:
         parser.error("--demo-scenario 只能与 --demo 一起使用")
+    if args.openocd_scenario != "normal" and not args.demo:
+        parser.error("--openocd-scenario 只能与 --demo 一起使用")
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
     output = sys.stdout
@@ -45,20 +49,67 @@ def main(argv: list[str] | None = None) -> int:
                 emit({"event": "log", "level": record.levelname, "message": message})
 
     logging.basicConfig(level=logging.WARNING, handlers=[EventLogHandler()], force=True)
+    from .backends.openocd_backend import OpenOcdBackend
+    from .backends.router import BackendRouter
+
     if args.demo:
         from .backends.demo import SCENARIOS, DemoBackend
+        from .backends.openocd_sim import SCENARIOS as OPENOCD_SCENARIOS
 
         if args.demo_scenario not in SCENARIOS:
             parser.error(f"未知的模拟场景：{args.demo_scenario}（可用：{'、'.join(SCENARIOS)}）")
-        backend = DemoBackend(args.demo_scenario)
+        if args.openocd_scenario not in OPENOCD_SCENARIOS:
+            parser.error(f"未知的 OpenOCD 模拟场景：{args.openocd_scenario}")
+        primary = DemoBackend(args.demo_scenario)
     else:
         from .backends.pyocd_backend import PyOcdBackend
 
-        backend = PyOcdBackend()
+        primary = PyOcdBackend()
+    # One backend at a time holds the probe: pyOCD (or demo mode's) or an OpenOCD process of our own.
+    openocd = OpenOcdBackend(emit, simulated=args.demo, sim_scenario=args.openocd_scenario)
+    backend = BackendRouter(primary, openocd)
     service = OperationService(backend, emit)
+    # Serial ports have their own command thread and never wait for the target (docs/serial-api.md#调度).
+    serial = SerialManager(emit, simulated=getattr(backend, "uart", None))
+    service.serial = serial
     requests: queue.Queue = queue.Queue()
+    serial_requests: queue.Queue = queue.Queue()
     cancellations: dict[str, threading.Event] = {}
     cancel_lock = threading.Lock()
+
+    def serial_lane() -> None:
+        while True:
+            request = serial_requests.get()
+            if request is None:
+                return
+            task_id, command = request["id"], request["command"]
+            started = time.monotonic()
+            try:
+                result = serial.dispatch(command, request.get("params", {}))
+                emit(
+                    {
+                        "event": "result",
+                        "id": task_id,
+                        "command": command,
+                        "result": result,
+                        "elapsed": time.monotonic() - started,
+                    }
+                )
+            except Exception as exc:
+                if not isinstance(exc, ToolError):
+                    traceback.print_exc(file=sys.stderr)
+                emit(
+                    {
+                        "event": "error",
+                        "id": task_id,
+                        "command": command,
+                        "message": str(exc) or type(exc).__name__,
+                        "type": type(exc).__name__,
+                        "cancelled": False,
+                        "code": getattr(exc, "code", None),
+                        "details": getattr(exc, "details", None) or {},
+                    }
+                )
 
     def receive() -> None:
         try:
@@ -76,6 +127,9 @@ def main(argv: list[str] | None = None) -> int:
                     task_id = request.get("id")
                     if not isinstance(task_id, str):
                         raise ValueError("request id missing")
+                    if str(request.get("command", "")).startswith("serial_"):
+                        serial_requests.put(request)
+                        continue
                     cancel = threading.Event()
                     with cancel_lock:
                         cancellations[task_id] = cancel
@@ -89,6 +143,8 @@ def main(argv: list[str] | None = None) -> int:
             requests.put(({"id": "eof", "command": "shutdown"}, threading.Event()))
 
     emit({"event": "ready", "protocol": 1, "demo": args.demo})
+    lane = threading.Thread(target=serial_lane, name="serial-commands", daemon=True)
+    lane.start()
     threading.Thread(target=receive, name="request-reader", daemon=True).start()
     try:
         while True:
@@ -107,6 +163,8 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 context.check_cancel()
                 result = service.dispatch(command, request.get("params", {}), context)
+                if command == "discover":
+                    serial.set_probes(result.get("probes", []))
                 emit(
                     {
                         "event": "result",
@@ -122,13 +180,12 @@ def main(argv: list[str] | None = None) -> int:
                     traceback.print_exc(file=sys.stderr)
                     # Transport loss invalidates the session. Algorithm/verification errors
                     # retain a halted session so the operator can inspect or retry.
-                    try:
-                        from pyocd.core.exceptions import ProbeError, TransferError
-
-                        if isinstance(exc, (ProbeError, TransferError)):
+                    if transport_lost(backend, exc):
+                        try:
+                            service.connection_lost()
                             backend.disconnect()
-                    except Exception:
-                        pass
+                        except Exception:
+                            pass
                 emit(
                     {
                         "event": "error",
@@ -149,9 +206,14 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         try:
             try:
-                service.shutdown()
+                serial_requests.put(None)
+                lane.join(5.0)
+                serial.shutdown()
             finally:
-                backend.disconnect()
+                try:
+                    service.shutdown()
+                finally:
+                    backend.disconnect()
         finally:
             writer.close()
     return 0

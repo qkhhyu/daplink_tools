@@ -13,9 +13,18 @@ from daplink_tools.core.events import EventWriter
 
 
 class Worker:
-    def __init__(self, scenario: str = "mixed"):
+    def __init__(self, scenario: str = "mixed", extra: tuple[str, ...] = ()):
         self.process = subprocess.Popen(
-            [sys.executable, "-m", "daplink_tools", "--worker", "--demo", "--demo-scenario", scenario],
+            [
+                sys.executable,
+                "-m",
+                "daplink_tools",
+                "--worker",
+                "--demo",
+                "--demo-scenario",
+                scenario,
+                *extra,
+            ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -135,7 +144,7 @@ def test_slow_consumer_has_bounded_data_queue_and_never_loses_command_results():
     for sequence in range(100):
         writer.emit({"event": "rtt_data", "stream_id": "test", "sequence": sequence, "data_b64": "eA=="})
     writer.emit({"event": "result", "id": "1", "result": {"ok": True}})
-    assert writer._data_count == 2
+    assert writer._data_count["rtt_data"] == 2
     gate.set()
     writer.close()
     events = [json.loads(line) for line in stream.getvalue().splitlines()]

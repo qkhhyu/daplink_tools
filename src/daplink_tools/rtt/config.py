@@ -27,6 +27,20 @@ def storage_bytes(value) -> int:
         raise ToolError("最低剩余空间必须是 0 到 9223372036854775807 之间的整数字节数") from exc
 
 
+def codec_name(value) -> str:
+    """The canonical name of a text encoding usable for incremental display decoding (RTT and serial)."""
+    try:
+        codec = codecs.lookup(value)
+        # Binary-to-binary codecs are not useful as display text decoders.
+        b"0".decode(codec.name, errors="replace")
+        decoder = codecs.getincrementaldecoder(codec.name)(errors="replace")
+        if not isinstance(decoder.decode(b""), str):
+            raise LookupError()
+        return codec.name
+    except (LookupError, TypeError, ValueError) as exc:
+        raise ToolError("请选择有效的文本编码，例如 utf-8、gb18030 或 latin-1") from exc
+
+
 @dataclass(frozen=True)
 class RttConfig:
     address: int | None = None
@@ -83,16 +97,7 @@ class RttConfig:
                 raise ToolError(f"{key} 必须是布尔值")
         if not values.get("record_text", True) and not values.get("record_raw", True):
             raise ToolError("文本日志与原始记录至少开启一项")
-        try:
-            codec = codecs.lookup(values.get("encoding", "utf-8"))
-            # Binary-to-binary codecs are not useful as display text decoders.
-            b"0".decode(codec.name, errors="replace")
-            decoder = codecs.getincrementaldecoder(codec.name)(errors="replace")
-            if not isinstance(decoder.decode(b""), str):
-                raise LookupError()
-            values["encoding"] = codec.name
-        except (LookupError, TypeError, ValueError) as exc:
-            raise ToolError("请选择有效的文本编码，例如 utf-8、gb18030 或 latin-1") from exc
+        values["encoding"] = codec_name(values.get("encoding", "utf-8"))
         return cls(**values)
 
     def to_dict(self) -> dict:

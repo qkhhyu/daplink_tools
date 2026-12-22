@@ -1,9 +1,9 @@
-"""The complete text log of one capture in a single file, for the RTT page's "导出完整日志".
+"""The complete text log of one capture in a single file, for the terminal pages' "导出完整日志".
 
-Qt-free, so the page can run it on a worker thread. The worker writes each capture as text
-volumes (``.log``) and/or raw volumes (``.jsonl``), see ``rtt/recording.py``. The text volumes are
-joined in order with the first volume's header; a capture recorded only as raw JSONL is turned
-into the same text with ``rtt/textlog.py``.
+Qt-free, so the page can run it on a worker thread. The worker writes each RTT capture and each serial
+port opening as text volumes (``.log``) and/or raw volumes (``.jsonl``), see ``rtt/recording.py``. The
+text volumes are joined in order with the first volume's header; a capture recorded only as raw JSONL is
+turned into the same text with ``rtt/textlog.py`` (``serialport/textlog.py`` for a serial port).
 """
 
 from __future__ import annotations
@@ -18,9 +18,15 @@ from pathlib import Path
 from typing import BinaryIO
 
 from daplink_tools.rtt.textlog import Line, TextLog, format_text_header, local_time
+from daplink_tools.serialport.textlog import SerialTextLog, format_serial_header
 
-# rtt-<local start time>-<first 8 of the stream id>[-<volume>].<kind>[.part], see rtt-backend.md.
-VOLUME = re.compile(r"^(rtt-\d{8}-\d{6}-[0-9a-f]{8})(?:-(\d{3,}))?\.(log|jsonl)(?:\.part)?$")
+# rtt-<local start time>-<first 8 of the stream id>[-<volume>].<kind>[.part], see rtt-backend.md; a serial
+# port's files start with serial-<port> (docs/serial-api.md#记录).
+VOLUME = re.compile(r"^((?:rtt|serial-.+)-\d{8}-\d{6}-[0-9a-f]{8})(?:-(\d{3,}))?\.(log|jsonl)(?:\.part)?$")
+SOURCES = {  # Header event: data event, state event and the text log that turns them into lines.
+    "rtt_record_header": ("rtt_data", "rtt_state"),
+    "serial_record_header": ("serial_data", "serial_state"),
+}
 TEXT_SUFFIXES = (".log", ".log.part")
 RAW_SUFFIXES = (".jsonl", ".jsonl.part")
 
@@ -110,7 +116,8 @@ def _from_raw(paths: list[Path], out: BinaryIO) -> int:
     the events, the next event's time says whether that second had passed. Lines that cannot be
     read, such as one being written right now, are skipped.
     """
-    log = TextLog()
+    log: TextLog = TextLog()
+    data_event, state_event = SOURCES["rtt_record_header"]
     count = 0
     header = False
     offset: float | None = None  # Wall-clock seconds minus monotonic seconds, from data events.
@@ -131,33 +138,38 @@ def _from_raw(paths: list[Path], out: BinaryIO) -> int:
                 if not isinstance(event, dict) or not isinstance(event.get("event"), str):
                     continue
                 kind = event["event"]
-                if kind == "rtt_record_header":
+                if kind in SOURCES:
                     if not header:
                         out.write(raw_header(event).encode("utf-8"))
                         header = True
+                        data_event, state_event = SOURCES[kind]
+                        if kind == "serial_record_header":
+                            config = event.get("config") if isinstance(event.get("config"), dict) else {}
+                            log = SerialTextLog("any" if config.get("newline") == "any" else "lf")
                     continue
-                if not _readable(event):
+                if not _readable(event, data_event):
                     continue
                 now = _monotonic(event, offset)
                 if now is not None:
                     write(log.flush(idle_at=now))
-                if kind == "rtt_state":
+                if kind == state_event:
                     write(log.flush())  # As feed() would; done here so a bad event loses nothing.
                 try:
                     write(log.feed(event, 0.0 if now is None else now))
                 except (KeyError, TypeError, ValueError, AttributeError, IndexError):
                     continue
-                if kind == "rtt_data" and now is not None:
+                if kind == data_event and now is not None:
                     offset = _wall(event["received_at"]) - now
     write(log.flush())
     return count
 
 
-def _readable(event: dict) -> bool:
+def _readable(event: dict, data_event: str = "rtt_data") -> bool:
     try:
-        if event["event"] == "rtt_data":
+        if event["event"] == data_event:
             local_time(event["received_at"])
-            return isinstance(event.get("channel"), int) and isinstance(event.get("text", ""), str)
+            channel = data_event != "rtt_data" or isinstance(event.get("channel"), int)
+            return channel and isinstance(event.get("text", ""), str)
         local_time(event["time"])
         return True
     except (KeyError, TypeError, ValueError, AttributeError):
@@ -181,5 +193,8 @@ def _monotonic(event: dict, offset: float | None) -> float | None:
 
 
 def raw_header(event: dict) -> str:
-    """Header lines like the worker's text log, from a raw volume's ``rtt_record_header``."""
+    """Header lines like the worker's text log, from a raw volume's ``rtt_record_header`` or
+    ``serial_record_header``."""
+    if event.get("event") == "serial_record_header":
+        return format_serial_header(event, from_raw=True)
     return format_text_header(event, from_raw=True)

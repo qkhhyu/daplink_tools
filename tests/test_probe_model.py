@@ -141,7 +141,7 @@ def test_driver_problems_explain_a_missing_type():
         == "J-Link 未安装：未找到 J-Link 软件库。"
     )
     assert unavailable_reason(("pyocd", "cmsisdap", "GONE"), discovery) == ""  # Only not plugged in.
-    assert unavailable_reason(("openocd", "cmsisdap", "A"), discovery) == "本版本不支持 openocd 后端。"
+    assert unavailable_reason(("probe-rs", "cmsisdap", "A"), discovery) == "本版本不支持 probe-rs 后端。"
     assert unavailable_reason(("pyocd", "stlink", "A"), discovery) == "本版本不支持 stlink 探针。"
 
 
@@ -174,7 +174,8 @@ def test_saved_settings_without_a_type_name_a_cmsis_dap():
     assert identity_of({"probe_id": "S1", "probe_type": "stlink"}) == ("pyocd", "stlink", "S1")
     assert identity_of({"probe_id": ""}) is None and identity_of({}) is None and identity_of(None) is None
     assert identity_text(("pyocd", "jlink", "801000001")) == "J-Link 801000001"
-    assert identity_text(("openocd", "cmsisdap", "A")) == "openocd · CMSIS-DAP A"
+    assert identity_text(("openocd", "cmsisdap", "A")) == "OpenOCD · CMSIS-DAP A"
+    assert identity_text(("probe-rs", "cmsisdap", "A")) == "probe-rs · CMSIS-DAP A"
 
 
 def test_a_typed_worker_gets_the_full_identity_from_the_probe_fields():
@@ -202,3 +203,64 @@ def test_a_type_this_version_does_not_know_is_listed_but_never_requested():
     discovery = parse_discovery(typed(entry("stlink", "S1")))
     with pytest.raises(ToolError, match="本版本不支持 stlink 探针"):
         connect_request(discovery.probes[0], SETTINGS, discovery)
+
+
+# --- the OpenOCD backend (docs/debug-api.md#身份与发现) -----------------------------------------------
+
+OPENOCD_FOUND = {
+    "backend": "openocd",
+    "probe_type": "cmsisdap",
+    "state": "available",
+    "code": None,
+    "message": "",
+    "version": "0.12.0",
+    "executable": "C:/OpenOCD/bin/openocd.exe",
+}
+OPENOCD_MISSING = {
+    **OPENOCD_FOUND,
+    "state": "missing_dependency",
+    "message": "找不到 OpenOCD 程序",
+    "version": None,
+}
+
+
+def with_openocd(driver: dict, held: bool = False) -> Discovery:
+    extra = {"held_by": "openocd"} if held else {}
+    return parse_discovery(
+        typed(
+            entry("cmsisdap", "A", backends=["pyocd", "openocd"], **extra),
+            entry("jlink", "801000001", backends=["pyocd"]),
+            drivers=[*typed()["drivers"], driver],
+        )
+    )
+
+
+def test_openocd_is_offered_for_cmsis_dap_and_its_state_kept_apart_from_the_probe_drivers():
+    discovery = with_openocd(OPENOCD_MISSING, held=True)
+    cmsis, jlink = discovery.probes
+    assert cmsis.backends == ("pyocd", "openocd") and cmsis.offers("openocd") and cmsis.held_by == "openocd"
+    assert not jlink.offers("openocd") and jlink.offers("pyocd")
+    assert discovery.problems() == []  # OpenOCD's state shows where the backend is chosen.
+    assert discovery.openocd.text() == "OpenOCD 未安装：找不到 OpenOCD 程序"
+    assert discovery.driver("cmsisdap").backend == "pyocd"
+    # A connection saved with OpenOCD finds the probe that pyOCD's driver listed.
+    assert discovery.find(("openocd", "cmsisdap", "A")) is cmsis
+    assert discovery.find(("openocd", "jlink", "801000001")) is None
+
+
+def test_an_openocd_request_names_the_backend_and_needs_the_program():
+    found = with_openocd(OPENOCD_FOUND)
+    cmsis, jlink = found.probes
+    settings = {**SETTINGS, "backend": "openocd", "openocd": {"interface": "interface/cmsis-dap.cfg"}}
+    request = connect_request(cmsis, settings, found)
+    assert (request["backend"], request["probe_type"], request["probe_id"]) == ("openocd", "cmsisdap", "A")
+    assert ConnectionConfig.from_dict(request).openocd == {"interface": "interface/cmsis-dap.cfg"}
+    with pytest.raises(ToolError, match="OpenOCD 后端只支持 CMSIS-DAP"):
+        connect_request(jlink, settings, found)
+    with pytest.raises(ToolError, match="OpenOCD 未安装"):
+        connect_request(with_openocd(OPENOCD_MISSING).probes[0], settings, with_openocd(OPENOCD_MISSING))
+    plain = connect_request(cmsis, {**SETTINGS, "openocd": {"interface": "x.cfg"}}, found)
+    assert plain["backend"] == "pyocd" and "openocd" not in plain  # pyOCD ignores it; do not send it.
+    older = parse_discovery(typed(entry("cmsisdap", "A")))  # A worker without the OpenOCD backend.
+    with pytest.raises(ToolError, match="当前后端不提供 OpenOCD"):
+        connect_request(older.probes[0], settings, older)

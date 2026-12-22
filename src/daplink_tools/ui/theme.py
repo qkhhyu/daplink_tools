@@ -305,6 +305,22 @@ QComboBox { padding-right: 28px; }
 QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: center right; width: 26px; border: none; }
 QComboBox::down-arrow { image: url($arrow); width: 12px; height: 12px; }
 QComboBox::down-arrow:disabled { image: url($arrow_disabled); }
+QAbstractSpinBox {
+    background: $surface; color: $text; border: 1px solid $border_strong; border-radius: 8px;
+    padding: 5px 24px 5px 10px; selection-background-color: $selection; selection-color: $text;
+}
+QAbstractSpinBox:hover { border-color: $border_hover; }
+QAbstractSpinBox:focus { border-color: $accent; }
+QAbstractSpinBox:disabled { background: $surface_alt; color: $text_muted; border-color: $border; }
+QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {
+    subcontrol-origin: border; width: 22px; border: none; background: transparent;
+}
+QAbstractSpinBox::up-button { subcontrol-position: top right; margin-top: 3px; }
+QAbstractSpinBox::down-button { subcontrol-position: bottom right; margin-bottom: 3px; }
+QAbstractSpinBox::up-arrow { image: url($arrow_up); width: 10px; height: 10px; }
+QAbstractSpinBox::down-arrow { image: url($arrow); width: 10px; height: 10px; }
+QAbstractSpinBox::up-arrow:disabled, QAbstractSpinBox::up-arrow:off { image: url($arrow_up_disabled); }
+QAbstractSpinBox::down-arrow:disabled, QAbstractSpinBox::down-arrow:off { image: url($arrow_disabled); }
 QComboBox QAbstractItemView {
     background: $surface; color: $text; border: 1px solid $border_strong; padding: 4px;
     selection-background-color: $accent_soft; selection-color: $text;
@@ -352,6 +368,11 @@ QListWidget#recentList { background: transparent; border: none; }
 QListWidget#recentList::item { padding: 7px 10px; border-radius: 8px; color: $text; }
 QListWidget#recentList::item:hover { background: $surface_hover; }
 QListWidget#recentList::item:selected { background: $accent_soft; color: $text; }
+QListWidget#flowItems { background: transparent; border: none; outline: none; }
+QListWidget#flowItems::item { padding: 5px 8px; border-radius: 6px; color: $text; }
+QListWidget#flowItems::item:hover { background: $surface_hover; }
+QListWidget#flowItems::item:selected { background: $accent_soft; color: $text; }
+QListWidget#flowItems::item:disabled { color: $text_muted; background: transparent; padding-top: 10px; }
 
 /* Progress */
 QProgressBar { background: $surface_alt; border: none; border-radius: 3px; }
@@ -476,6 +497,8 @@ def stylesheet(theme: Theme) -> str:
         mono_font=MONO_FONT,
         arrow=_asset("chevron", '<path d="m6 9 6 6 6-6"/>', theme.text_muted),
         arrow_disabled=_asset("chevron", '<path d="m6 9 6 6 6-6"/>', theme.border_strong),
+        arrow_up=_asset("chevron-up", '<path d="m6 15 6-6 6 6"/>', theme.text_muted),
+        arrow_up_disabled=_asset("chevron-up", '<path d="m6 15 6-6 6 6"/>', theme.border_strong),
         branch_closed=_asset("branch-closed", '<path d="m10 8 4 4-4 4"/>', theme.text_muted),
         branch_open=_asset("branch-open", '<path d="m8 10 4 4 4-4"/>', theme.text_muted),
         check=_asset("check", '<path d="m5 12.5 4.5 4.5L19 7"/>', theme.accent_text, 3),

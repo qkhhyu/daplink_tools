@@ -89,9 +89,10 @@ from .pages import (
 )
 from .probe_model import parse_discovery
 from .rtt_page import ELF_SUFFIXES, RttPage, RttPlaceholder, RttWindow, locate_text
+from .serial_page import SerialPage
 from .tasks import Tasks
 from .watch_page import WatchPage
-from .widgets import Console, LinkPill, Pill, button, human_size, native_path, range_text, vline
+from .widgets import Banner, Console, LinkPill, Pill, button, human_size, native_path, range_text, vline
 
 PAGES = ("program", "memory", "erase", "backup", "compare", "device", "rtt", "watch", "diagnostics")
 OLD_PAGES = ("program", "memory", "erase", "device", "rtt")  # Settings saved the page as an index here.
@@ -102,13 +103,17 @@ NAVIGATION = (
     ("备份", "archive"),
     ("比对", "compare"),
     ("设备", "device"),
-    ("RTT", "terminal"),
+    ("终端", "terminal"),  # RTT or a serial port; the pages switch between them (docs/serial-api.md#界面)
     ("变量", "chart"),
     ("诊断", "pulse"),
 )
 MAX_READ_RANGES = 256
 THEME_MODES = (("system", "跟随系统", "monitor"), ("light", "浅色", "sun"), ("dark", "深色", "moon"))
 MAX_RECENT = 8
+OPENOCD_NO_FLASH = (
+    "OpenOCD 的目标配置没有覆盖 Flash 的 flash bank：烧录、擦除和恢复备份不可用；"
+    "读写内存、RTT、变量、诊断和 GDB 服务照常可用。需要烧录时请在连接设置中改用 pyOCD 后端。"
+)
 PHASES = {
     "discover": "查找探针…",
     "connect": "连接目标…",
@@ -130,6 +135,10 @@ PHASES = {
     "watch_stop": "停止采样…",
     "core_snapshot": "读取快照…",
     "read_mmio": "读取外设寄存器…",
+    "gdb_start": "启动 GDB 服务…",
+    "gdb_stop": "停止 GDB 服务…",
+    "openocd_command": "执行 OpenOCD 命令…",
+    "flow_run": "自动验证…",
 }
 PREPARE_PHASES = {"program": "检查固件…", "write": "检查写入范围…", "restore": "检查备份…"}
 EXECUTE_PHASES = {
@@ -169,6 +178,11 @@ FAILURES = {
     "watch_stop": "停止采样失败",
     "core_snapshot": "读取快照失败",
     "read_mmio": "读取外设失败",
+    "gdb_start": "无法启动 GDB 服务",
+    "gdb_stop": "停止 GDB 服务失败",
+    "gdb_status": "读取 GDB 服务状态失败",
+    "openocd_command": "OpenOCD 命令失败",
+    "flow_run": "无法运行流程",
 }
 # Titles for the error codes of docs/probe-api.md; the message below the title stays the worker's.
 PROBE_FAILURES = {
@@ -348,6 +362,9 @@ class MainWindow(QMainWindow):
         self._quiet_discover = False
         self._console_height = 220
         self._rtt_geometry = QByteArray()  # Where the terminal's own window was last.
+        self._gdb: dict = {"state": "stopped", "owner": "tool"}  # The GDB service (docs/debug-api.md).
+        self._serial_geometry = QByteArray()  # The serial terminal's own window.
+        self._serial_listed = False  # The port list has been asked for since the worker started.
         self._applying_theme = False
         # RTT sends run between flows, one ``rtt_send`` at a time, without blocking the window.
         self._sends: deque[PendingSend] = deque()
@@ -355,6 +372,7 @@ class MainWindow(QMainWindow):
         self._lane_item: PendingSend | None = None
         self._deferred: tuple[str, dict] | None = None  # A flow's command waiting for that send.
         self._closing = False
+        self._profile_base = ""  # The folder of the project file being applied (relative paths in flows).
         self._settings_path = settings_path or default_settings_path()
         settings, problem = self._read_settings()
         ui = settings.get("ui") if isinstance(settings.get("ui"), dict) else {}
@@ -415,7 +433,18 @@ class MainWindow(QMainWindow):
         column.setSpacing(0)
         self.connection = ConnectionBar()
         column.addWidget(self.connection)
+        # While the GDB service owns the target, every page says so here (docs/debug-api.md#界面).
+        self.gdb_banner = Banner(closable=False)
+        banner_box = QWidget()
+        banner_layout = QVBoxLayout(banner_box)
+        banner_layout.setContentsMargins(24, 10, 24, 0)
+        banner_layout.addWidget(self.gdb_banner)
+        self.gdb_banner.hide()
+        banner_box.setVisible(False)
+        self.gdb_banner_box = banner_box
+        column.addWidget(banner_box)
         self.pages = QStackedWidget()
+        self.pages.currentChanged.connect(lambda _: self._sync_gdb_banner())
         self.pages.setObjectName("pages")
         self.pages.setMinimumHeight(240)
         self.program = ProgramPage()
@@ -431,6 +460,18 @@ class MainWindow(QMainWindow):
         self.rtt_slot.addWidget(self.rtt)
         self.rtt_slot.addWidget(self.rtt_placeholder)
         self.rtt_window: RttWindow | None = None
+        self.serial = SerialPage()
+        self.serial_slot = QStackedWidget()
+        self.serial_placeholder = RttPlaceholder(
+            name="串口终端", note="端口照常收发。关闭那个窗口，终端会回到这里。", mode="serial"
+        )
+        self.serial_slot.addWidget(self.serial)
+        self.serial_slot.addWidget(self.serial_placeholder)
+        self.serial_window: RttWindow | None = None
+        # The terminal entry shows the RTT page or the serial page; their "RTT / 串口" switch chooses.
+        self.terminal_slot = QStackedWidget()
+        self.terminal_slot.addWidget(self.rtt_slot)
+        self.terminal_slot.addWidget(self.serial_slot)
         self.variables = WatchPage()
         self.diagnostics = DiagnosticsPage()
         for page in (
@@ -440,7 +481,7 @@ class MainWindow(QMainWindow):
             self.backup,
             self.compare,
             self.device,
-            self.rtt_slot,
+            self.terminal_slot,
             self.variables,
             self.diagnostics,
         ):
@@ -583,6 +624,11 @@ class MainWindow(QMainWindow):
         self.watch_pill.clicked.connect(lambda: self._navigate(PAGES.index("watch")))
         self.watch_pill.hide()
         layout.addWidget(self.watch_pill)
+        self.gdb_pill = LinkPill()
+        self.gdb_pill.setToolTip("GDB 服务正在使用目标，点击打开设备页")
+        self.gdb_pill.clicked.connect(lambda: self._navigate(PAGES.index("device")))
+        self.gdb_pill.hide()
+        layout.addWidget(self.gdb_pill)
         layout.addStretch(1)
         self.task_label = QLabel()
         self.task_label.setObjectName("statusTask")
@@ -630,6 +676,17 @@ class MainWindow(QMainWindow):
         program.program_requested.connect(self._flash)
         program.verify_requested.connect(self._verify)
         program.cancel_requested.connect(self._cancel)
+        flows = program.flows
+        flows.run_requested.connect(self._flow_run)
+        flows.cancel_requested.connect(self._cancel)
+        flows.snapshot_requested.connect(self._open_flow_snapshot)
+        flows.ports = lambda: [
+            str(self.serial.port_combo.itemData(i))
+            for i in range(self.serial.port_combo.count())
+            if self.serial.port_combo.itemData(i)
+        ]
+        flows.elf = lambda: self.rtt.elf.text().strip()
+        self.client.flow_event.connect(flows.step_event)
         program.file_chosen.connect(self._choose_firmware)
         program.files_chosen.connect(self._choose_images)
         program.images_added.connect(self._add_images)
@@ -670,6 +727,27 @@ class MainWindow(QMainWindow):
         self.rtt_placeholder.show_requested.connect(self._raise_rtt_window)
         self.rtt_placeholder.dock_requested.connect(lambda: self._dock_rtt(True))
         rtt.elf.textChanged.connect(self.variables.set_rtt_elf)
+        serial = self.serial
+        serial.open_requested.connect(self._serial_open)
+        serial.close_requested.connect(
+            lambda: self._serial_request("serial_close", {"port": self._serial_port()})
+        )
+        serial.refresh_requested.connect(self._serial_refresh)
+        serial.settings_changed.connect(
+            lambda changes: self._serial_request("serial_set", {"port": self._serial_port(), **changes})
+        )
+        serial.send_bytes_requested.connect(self._serial_send)
+        serial.keep_requested.connect(
+            lambda keep: self._serial_request("serial_record", {"port": self._serial_port(), "keep": keep})
+        )
+        serial.detach_requested.connect(
+            lambda detached: self._detach_serial() if detached else self._dock_serial(True)
+        )
+        self.serial_placeholder.show_requested.connect(self._raise_serial_window)
+        self.serial_placeholder.dock_requested.connect(lambda: self._dock_serial(True))
+        for widget in (rtt, serial, self.rtt_placeholder, self.serial_placeholder):
+            widget.mode_requested.connect(self._set_terminal_mode)
+        self.connection.probe.currentIndexChanged.connect(lambda _: self._sync_serial_probe())
         variables = self.variables
         variables.start_requested.connect(self._watch_start)
         variables.pause_requested.connect(lambda: self._watch_command("watch_pause"))
@@ -685,6 +763,11 @@ class MainWindow(QMainWindow):
         client = self.client
         client.rtt_event.connect(self._rtt_event)
         client.watch_event.connect(self._watch_event)
+        client.serial_event.connect(self._serial_event)
+        client.debug_event.connect(self._debug_event)
+        self.device.debug.start_requested.connect(self._gdb_start)
+        self.device.debug.stop_requested.connect(self._gdb_stop)
+        self.device.console.command_requested.connect(self._openocd_command)
         client.ready_changed.connect(self._ready_changed)
         client.busy_changed.connect(self._busy_changed)
         client.connection_changed.connect(self._connection_changed)
@@ -755,6 +838,10 @@ class MainWindow(QMainWindow):
 
     # --- navigation and console ---------------------------------------------------------------
 
+    def _sync_gdb_banner(self) -> None:
+        # The device page has the service itself; elsewhere the banner says why the target is unavailable.
+        self.gdb_banner_box.setVisible(self.gdb_owned and self._current_page() != "device")
+
     def _navigate(self, index: int) -> None:
         self.pages.setCurrentIndex(index)
         item = self.nav.button(index)
@@ -774,6 +861,7 @@ class MainWindow(QMainWindow):
         return self.rtt_window is not None and self.rtt_window.page is self.rtt
 
     def _show_rtt(self) -> None:
+        self._set_terminal_mode("rtt")
         if self.rtt_detached:
             self._raise_rtt_window()
         else:
@@ -826,6 +914,336 @@ class MainWindow(QMainWindow):
         window.raise_()
         window.activateWindow()
 
+    # --- the serial terminal (docs/serial-api.md) -------------------------------------------------
+
+    @property
+    def terminal_mode(self) -> str:
+        return "serial" if self.terminal_slot.currentIndex() == 1 else "rtt"
+
+    def _set_terminal_mode(self, mode: str) -> None:
+        """The terminal entry shows the RTT page or the serial page; both keep receiving."""
+        self.terminal_slot.setCurrentIndex(1 if mode == "serial" else 0)
+        if mode == "serial" and not self._serial_listed and self.client.ready:
+            self._serial_refresh()
+
+    @property
+    def serial_detached(self) -> bool:
+        return self.serial_window is not None and self.serial_window.page is self.serial
+
+    def _detach_serial(self, activate: bool = True) -> None:
+        if self.serial_detached:
+            self._raise_serial_window()
+            return
+        if self.serial_window is None:
+            self.serial_window = RttWindow(f"串口终端 · {self.windowTitle()}")
+            self.serial_window.closed.connect(lambda: self._dock_serial(False))
+            self.serial_window.flash_requested.connect(self._flash_from_rtt_window)
+            if not self._serial_geometry.isEmpty():
+                self.serial_window.restoreGeometry(self._serial_geometry)
+        self.serial_slot.removeWidget(self.serial)
+        self.serial_window.put(self.serial)
+        self.serial_slot.setCurrentWidget(self.serial_placeholder)
+        self.serial.set_detached(True)
+        if activate:
+            self._raise_serial_window()
+        else:
+            self.serial_window.show()
+
+    def _dock_serial(self, show: bool) -> None:
+        if not self.serial_detached:
+            return
+        window = self.serial_window
+        self._serial_geometry = window.saveGeometry()
+        window.take()
+        self.serial_slot.insertWidget(0, self.serial)
+        self.serial_slot.setCurrentWidget(self.serial)
+        self.serial.set_detached(False)
+        window.hide()
+        if show:
+            self._set_terminal_mode("serial")
+            self._navigate(PAGES.index("rtt"))
+            self.raise_()
+            self.activateWindow()
+
+    def _raise_serial_window(self) -> None:
+        window = self.serial_window
+        if window is None:
+            return
+        if window.isMinimized():
+            window.showNormal()
+        else:
+            window.show()
+        window.raise_()
+        window.activateWindow()
+
+    def _serial_port(self) -> str:
+        """The port the serial page shows: the one it has open, else the one chosen."""
+        snapshot = self.serial.snapshot
+        return str(snapshot.get("port") or "") if snapshot.get("enabled") else self.serial.selected_port()
+
+    def _serial_request(self, command: str, params: dict | None = None) -> None:
+        """Serial requests run beside the foreground task (docs/serial-api.md#调度)."""
+        if self.client.serial_request(command, params or {}) is None:
+            if command != "serial_ports":
+                self.serial.show_banner(
+                    "error", "后端未就绪", "串口命令没有发出。可以在状态栏重启后端后重试。"
+                )
+            if command == "serial_record":
+                self.serial.keep_done()
+
+    def _serial_refresh(self) -> None:
+        self._serial_listed = True
+        self._serial_request("serial_ports")
+
+    def _serial_open(self) -> None:
+        try:
+            params = self.serial.open_params()
+        except ToolError as exc:
+            self.serial.show_banner("error", "无法打开串口", str(exc))
+            return
+        self.serial.clear_banner()
+        self._serial_request("serial_open", params)
+
+    def _serial_send(self, data: bytes) -> None:
+        params = {"port": self._serial_port(), "data_b64": base64.b64encode(data).decode("ascii")}
+        self._serial_request("serial_send", params)
+
+    def _sync_serial_probe(self) -> None:
+        probe = self.connection.selected_probe()
+        self.serial.set_probe(probe.serial if probe else "")
+
+    def _serial_event(self, event: dict) -> None:
+        kind = event.get("event")
+        if kind == "result":
+            self._serial_result(str(event.get("command") or ""), event.get("result") or {})
+        elif kind == "error":
+            self._serial_error(str(event.get("command") or ""), event)
+        elif event.get("port") == self._serial_port():  # The page shows one port; a flow may use others.
+            if kind in ("serial_state", "serial_record"):
+                self.serial.set_snapshot(event)
+                if kind == "serial_state" and event.get("state") == "disconnected":
+                    self._append_log("WARNING", str(event.get("error") or f"串口 {event.get('port')} 已断开"))
+                elif kind == "serial_state" and event.get("reason") == "reopened":
+                    self._append_log("INFO", f"串口 {event.get('port')} 已重新打开")
+            else:
+                self.serial.handle_event(event)
+
+    def _serial_result(self, command: str, data: dict) -> None:
+        port = data.get("port")
+        if command == "serial_ports":
+            self.serial.set_ports(data)
+        elif command == "serial_send":
+            if port == self._serial_port():
+                self.serial.sent(data)
+        elif command in ("serial_open", "serial_close", "serial_set", "serial_record", "serial_status"):
+            if port == self._serial_port() or command == "serial_open":
+                self.serial.set_snapshot(data)
+            if command == "serial_open":
+                self._append_log("INFO", f"已打开串口 {port} · {self.serial.state_title.text()}")
+                self._serial_request("serial_ports")  # The list marks it open.
+            elif command == "serial_close":
+                files = data.get("record_files") or []
+                kept = "已保存" if data.get("record_keep", True) else "未保存，下次打开这个端口或退出时删除"
+                where = f"；日志在 {native_path(str(Path(files[0]).parent))}（{kept}）" if files else ""
+                self._append_log("INFO", f"已关闭串口 {port}{where}")
+                self._serial_request("serial_ports")
+            elif command == "serial_record":
+                self.serial.keep_done()
+                self._append_log(
+                    "INFO",
+                    "串口日志将保存"
+                    if data.get("record_keep")
+                    else "串口日志改为不保存：下次打开这个端口或退出程序时删除",
+                )
+
+    def _serial_error(self, command: str, event: dict) -> None:
+        titles = {
+            "serial_ports": "无法列出串口",
+            "serial_open": "无法打开串口",
+            "serial_close": "无法关闭串口",
+            "serial_set": "设置没有生效",
+            "serial_send": "发送失败",
+            "serial_record": "无法更改日志保存",
+        }
+        title = titles.get(command, "串口命令失败")
+        message = str(event.get("message") or "")
+        self._append_log("ERROR", f"{title}：{message}")
+        self.serial.show_banner("error", title, message)
+        if command == "serial_record":
+            self.serial.keep_done()
+        elif command == "serial_set":
+            self.serial.set_snapshot(self.serial.snapshot)  # The settings in use, again.
+        elif command == "serial_send":
+            self.serial.note(f"上一条没有发出：{message}", "error")
+
+    # --- automatic verification (docs/flow-api.md) -------------------------------------------------
+
+    def _flow_run(self, params: dict) -> None:
+        flow = self._start_flow("flow_run", "flow")
+        if flow is None:
+            return
+        flow.data = params
+        self.program.flows.run_started()
+        name, steps = params["flow"]["name"], len(params["flow"]["steps"])
+        self._append_log("INFO", f"开始自动验证：{name}（{steps} 个步骤），报告目录 {params['report_dir']}")
+        self._with_connection(lambda: self._submit("flow_run", params))
+
+    def _on_flow_run(self, report: dict) -> None:
+        from daplink_tools.flow.report import RESULT_TEXT, summary_lines
+
+        self.program.flows.run_finished(report)
+        result = report.get("result", "")
+        level = {"passed": "INFO", "cancelled": "WARNING"}.get(result, "ERROR")
+        for line in summary_lines(report):
+            self._append_log(level if line.startswith("结果") else "INFO", line)
+        files = report.get("files") or {}
+        if files.get("report"):
+            self._append_log("INFO", f"自动验证报告：{files['report']}")
+        self._finish(done=f"自动验证{RESULT_TEXT.get(result, result)}")
+
+    def _open_flow_snapshot(self, path: str) -> None:
+        self._navigate(PAGES.index("diagnostics"))
+        self.diagnostics.open_snapshot(path)
+
+    # --- the debug service (docs/debug-api.md) ----------------------------------------------------
+
+    @property
+    def gdb_owned(self) -> bool:
+        return self._gdb.get("owner") == "gdb"
+
+    def confirm_gdb_takeover(self, busy: list[str]) -> bool:
+        """RTT capture or the watch must stop before the GDB service takes the target."""
+        names = "和".join(busy)
+        answer = QMessageBox.question(
+            self,
+            "启动 GDB 服务",
+            f"{names}正在进行。GDB 服务需要独占目标，启动前会先停止{names}。\n\n要继续吗？",
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
+    def confirm_gdb_clients(self, action: str) -> bool:
+        """With GDB clients attached, disconnecting or closing ends their sessions: ask first."""
+        clients = self._gdb.get("clients") or []
+        if self._gdb.get("state") != "attached" or not clients:
+            return True
+        answer = QMessageBox.question(
+            self,
+            action,
+            f"有 {len(clients)} 个 GDB 客户端已连接，{action}会断开它们的调试会话。\n\n要继续吗？",
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
+    def _gdb_start(self, params: dict) -> None:
+        busy = []
+        if self.rtt.snapshot.get("enabled"):
+            busy.append(("rtt", "RTT 采集"))
+        if self.variables.active:
+            busy.append(("watch", "变量采样"))
+        if busy and not self.confirm_gdb_takeover([name for _, name in busy]):
+            return
+        flow = self._start_flow("gdb_start", "device")
+        if flow is None:
+            return
+        flow.data = {"params": params, "stop": [key for key, _ in busy]}
+        self._with_connection(self._gdb_next)
+
+    def _gdb_next(self) -> None:
+        flow = self._flow
+        if flow is None:
+            return
+        pending = flow.data.get("stop") or []
+        if pending:
+            self._submit(f"{pending.pop(0)}_stop")
+        else:
+            self._submit("gdb_start", flow.data["params"])
+
+    def _gdb_stop(self) -> None:
+        if not self.confirm_gdb_clients("停止 GDB 服务"):
+            return
+        if self._start_flow("gdb_stop", "device"):
+            self._submit("gdb_stop")
+
+    def _on_gdb(self, command: str, data: dict) -> None:
+        self._apply_gdb(data)
+        if command == "gdb_start":
+            port = data.get("port")
+            self._append_log(
+                "INFO",
+                f"GDB 服务已启动，监听 {data.get('address')}:{port}；"
+                f"在 GDB 中输入 target extended-remote localhost:{port}",
+            )
+            self._finish(done="GDB 服务已启动")
+            return
+        state = str(data.get("target_state") or "")
+        after = f"；{AFTER_STATES[state]}" if state in AFTER_STATES else ""
+        self._append_log("INFO", f"GDB 服务已停止，目标交还本工具{after}")
+        if state:
+            self._device["state"] = state
+            self.device.set_state(state)
+            self.rtt.set_target(True, state)
+        self._finish(done="GDB 服务已停止")
+
+    def _apply_gdb(self, snapshot: dict) -> None:
+        self._gdb = dict(snapshot)
+        self.device.debug.set_snapshot(snapshot)
+        if self.gdb_owned:
+            port = snapshot.get("port")
+            clients = snapshot.get("clients") or []
+            if clients:
+                peers = "、".join(str(client.get("peer") or "客户端") for client in clients)
+                where, pill = f"已连接 {peers}", f"GDB 已连接 · {port}"
+            else:
+                where, pill = f"监听端口 {port}，等待 GDB 连接", f"GDB 服务 · {port}"
+            self.gdb_banner.show_message(
+                "warning",
+                "GDB 服务正在使用目标",
+                f"{where}。烧录、读写内存、运行控制、RTT 采集和变量采样暂不可用，在设备页停止 GDB 服务后恢复；"
+                "比对文件、打开快照等不访问目标的功能不受影响。",
+                action=("前往设备页", lambda: self._navigate(PAGES.index("device"))),
+            )
+            self.gdb_pill.set_state(pill, "success" if clients else "accent")
+        else:
+            self.gdb_banner.hide()
+        self._sync_gdb_banner()
+        self.gdb_pill.setVisible(self.gdb_owned)
+        self._update_enabled()
+
+    def _debug_event(self, event: dict) -> None:
+        kind = event.get("event")
+        if kind == "gdb_state":
+            reason = event.get("reason")
+            self._apply_gdb(event)
+            clients = event.get("clients") or []
+            if reason == "client_attached":
+                peer = clients[-1].get("peer") if clients else ""
+                self._append_log("INFO", f"GDB 客户端已连接{f'：{peer}' if peer else ''}；目标已暂停")
+            elif reason == "client_detached":
+                self._append_log("INFO", "GDB 客户端已断开" + ("" if clients else "；目标恢复运行"))
+            elif event.get("state") == "error":
+                self._append_log("WARNING", f"GDB 服务已结束：{event.get('error') or reason}")
+            elif reason in ("disconnect", "transport_error", "process_exit"):
+                self._append_log("INFO", "GDB 服务已随连接一起停止")
+        elif kind == "openocd_output":
+            self.device.console.add_output(event)
+        elif kind == "openocd_state":
+            state = str(event.get("state") or "")
+            self.device.console.set_state(state)
+            if state == "exited":
+                code = event.get("exit_code")
+                self._append_log("ERROR", f"OpenOCD 意外退出（退出码 {code}）；连接已断开")
+                for line in (event.get("output") or [])[-10:]:
+                    self._append_log("DEBUG", str(line.get("text", line) if isinstance(line, dict) else line))
+
+    def _openocd_command(self, command: str) -> None:
+        if self._start_flow("openocd_command", "device"):
+            self._submit("openocd_command", {"command": command})
+        else:
+            self.device.console.append("（后端正忙，命令没有发出）")
+
+    def _on_openocd_command(self, data: dict) -> None:
+        self.device.console.command_done(data)
+        self._finish(done="OpenOCD 命令已执行" if not data.get("code") else "OpenOCD 命令返回错误")
+
     def _flash_from_rtt_window(self) -> None:
         """F5 in the terminal's window: flash and keep watching; a problem shows where flashing is set up."""
         if self.program.program_button.isEnabled():
@@ -838,6 +1256,7 @@ class MainWindow(QMainWindow):
     def _page(self, origin: str):
         return {
             "program": self.program,
+            "flow": self.program.flows,  # Its own banner: the program page's sits by the hidden button.
             "memory": self.memory,
             "erase": self.erase,
             "backup": self.backup,
@@ -904,10 +1323,11 @@ class MainWindow(QMainWindow):
         idle = free and self._worker_free()
         connected = self.connected
         capabilities = set(self._device.get("capabilities", [])) if connected else None
+        owned = self.gdb_owned  # The GDB client has the target: nothing here may touch it.
 
         def allowed(capability: str) -> bool:
             # Before connecting the capabilities are unknown; the flow connects and the worker checks.
-            return idle and (capabilities is None or capability in capabilities)
+            return idle and not owned and (capabilities is None or capability in capabilities)
 
         self.connection.set_inputs_enabled(free and not connected)
         self.connection.refresh_button.setEnabled(idle and not connected)
@@ -928,10 +1348,35 @@ class MainWindow(QMainWindow):
         self.memory.set_result_actions_enabled(free)
         self.erase.erase_range_button.setEnabled(allowed("erase_range"))
         self.erase.erase_all_button.setEnabled(allowed("erase_all"))
-        controls = idle and connected and "control" in (capabilities or set())
+        # Through OpenOCD without a flash bank the Flash cannot be written: say so where it is missed.
+        flashless = (
+            capabilities is not None
+            and "program" not in capabilities
+            and self._device.get("backend_id") == "openocd"
+        )
+        for widget, usual in (
+            (self.program.program_button, "擦写、烧录并逐字节校验（F5）"),
+            (self.erase.erase_range_button, ""),
+            (self.erase.erase_all_button, ""),
+        ):
+            widget.setToolTip(OPENOCD_NO_FLASH if flashless else usual)
+        controls = idle and connected and not owned and "control" in (capabilities or set())
         for control in self.device.controls:
             control.setEnabled(controls)
-        self.device.refresh_button.setEnabled(idle and connected)
+        self.device.refresh_button.setEnabled(idle and connected and not owned)
+        debug = self.device.debug
+        debug.set_executable(self.program.path() or self.rtt.elf.text())
+        if owned:
+            debug.set_available(idle, "" if idle else "等待当前任务完成")
+        elif not connected:
+            debug.set_available(False, "连接目标后才能启动 GDB 服务")
+        elif capabilities is not None and "gdb" not in capabilities:
+            debug.set_available(False, "当前后端不提供 GDB 服务")
+        else:
+            debug.set_available(idle, "" if idle else "等待当前任务完成")
+        console = connected and "console" in (capabilities or set())
+        self.device.console.setVisible(console)
+        self.device.console.set_enabled(console and idle)
         self.device.connect_button.setEnabled(idle)
         capturing = bool(self.rtt.snapshot.get("enabled"))
         self.rtt.set_actions(
@@ -941,6 +1386,7 @@ class MainWindow(QMainWindow):
             resume=idle and capturing,
         )
         self.rtt.set_keep_allowed(idle)
+        self.serial.set_keep_allowed(self.client.ready)  # serial_record does not wait for other commands.
         self.rtt.target_button.setEnabled(controls)
         self.variables.set_supported(capabilities is None or "watch" in capabilities)
         self.variables.set_actions(start=allowed("watch"), control=idle)
@@ -949,6 +1395,15 @@ class MainWindow(QMainWindow):
             capabilities is None or "read_mmio" in capabilities,
         )
         self.diagnostics.set_actions(snapshot=allowed("core_snapshot"), read=allowed("read_mmio"))
+        if not self.client.ready:
+            why = "后端未就绪"
+        elif owned:
+            why = "GDB 服务正在使用目标：在设备页停止 GDB 服务后才能运行"
+        elif not idle:
+            why = "等待当前任务完成"
+        else:
+            why = ""
+        self.program.flows.set_run_allowed(idle and not owned and self.client.ready, why)
         self.load_action.setEnabled(free and not connected)
         self._refresh_status()
         self._update_task_area()
@@ -989,6 +1444,8 @@ class MainWindow(QMainWindow):
             level, text, tip = "warning", "未发现探针", NO_PROBE_HINT + (f"\n{notes}" if notes else "")
         self.connection.set_state(level, text, self.connected, tip)
         backend = "模拟后端" if self.demo else "pyOCD 后端"
+        if self.connected and self._device.get("backend_id") == "openocd":
+            backend = "模拟后端 · OpenOCD" if self.demo else "OpenOCD 后端"
         status = "就绪" if self.client.ready else "启动中" if running else "已停止"
         self.backend_label.setText(f"{backend} · {status}")
         self.restart_button.setVisible(not self.client.ready and not running)
@@ -1002,6 +1459,15 @@ class MainWindow(QMainWindow):
             text = "固件无法解析，请先处理上方的问题。" if failed else "正在解析固件…"
         elif image.get("overlaps"):
             text = "镜像之间有地址重叠，不能烧录。请移除其中一个，或修改 BIN 的写入地址。"
+        elif self.gdb_owned:
+            text = "GDB 服务正在使用目标：在设备页停止 GDB 服务后才能烧录。"
+        elif self.connected and "program" not in (self._device.get("capabilities") or []):
+            text = (
+                "当前通过 OpenOCD 连接，它的目标配置没有覆盖 Flash 的 flash bank，不能烧录。"
+                "请在连接设置中改用 pyOCD 后端，或使用带 flash bank 的目标配置。"
+                if self._device.get("backend_id") == "openocd"
+                else "当前后端不支持烧录。"
+            )
         elif not self.client.ready:
             text = "后端未就绪，请稍候；如果已停止，可以在状态栏重启后端。"
         else:
@@ -1087,6 +1553,8 @@ class MainWindow(QMainWindow):
         self._read_job = None
         if flow is None:
             return
+        if flow.kind == "flow_run" and self.program.flows.running:
+            self.program.flows.run_finished(None)  # It never started: connecting or checking failed.
         if flow.origin == "program":
             self.program.set_busy(False)
         if flow.origin == "compare":
@@ -1106,7 +1574,7 @@ class MainWindow(QMainWindow):
         if self.connection.probe_count():
             self._connect_now()
         else:
-            self._submit("discover")
+            self._submit("discover", self.connection.discover_params())
 
     def _connect_now(self) -> None:
         try:
@@ -1169,6 +1637,10 @@ class MainWindow(QMainWindow):
             self._with_connection(lambda: self._submit("prepare", params))
 
     def _flash_shortcut(self) -> None:
+        if self._current_page() == "program" and self.program.mode == 1:
+            if self.program.flows.run_button.isEnabled():
+                self.program.flows._run()  # F5 runs what the page shows: the current flow.
+            return
         if self._current_page() in ("rtt", "watch") and self.program.program_button.isEnabled():
             self._flash()  # Stay on the terminal or the variables to watch the new firmware start.
             return
@@ -1484,12 +1956,14 @@ class MainWindow(QMainWindow):
             self._with_connection(lambda: self._finish(done="已连接"))
 
     def _disconnect(self) -> None:
+        if not self.confirm_gdb_clients("断开连接"):
+            return
         if self._start_flow("disconnect", self._current_page()):
             self._submit("disconnect")
 
     def _refresh_probes(self) -> None:
         if self._start_flow("discover", self._current_page()):
-            self._submit("discover")
+            self._submit("discover", self.connection.discover_params())
 
     def _refresh_info(self) -> None:
         if self._start_flow("info", "device"):
@@ -1507,15 +1981,21 @@ class MainWindow(QMainWindow):
     # --- worker events ------------------------------------------------------------------------
 
     def _ready_changed(self, ready: bool) -> None:
+        self.serial.set_worker_ready(ready)
         if ready:
             self._append_log("INFO", "后端已就绪")
-            self._submit("discover")
+            self._submit("discover", self.connection.discover_params())
+            self._serial_refresh()
         else:
             self._append_log("WARNING", "后端已停止。可以在状态栏点击「重启后端」。")
             # Capture ended with the process; its stream and unsent bytes are stale now.
             self._lane, self._lane_item = False, None
             self._drop_sends("后端已停止")
             self.rtt.worker_stopped()
+            self.serial.worker_stopped()
+            self._serial_listed = False
+            if self._gdb.get("owner") == "gdb" or self._gdb.get("state") != "stopped":
+                self._apply_gdb({"state": "stopped", "owner": "tool", "reason": "worker_exit"})
             self._update_rtt_pill()
             self.variables.worker_stopped()
             self._update_watch_pill()
@@ -1550,6 +2030,19 @@ class MainWindow(QMainWindow):
         self._set_phase(phase, value)
 
     def _result(self, command: str, data: dict) -> None:
+        flow = self._flow
+        if flow is not None and flow.kind == "gdb_start" and command in ("rtt_stop", "watch_stop"):
+            # Stopped first so that the GDB service can have the target; the start comes next.
+            if command == "rtt_stop":
+                self._apply_rtt_snapshot(data)
+                self._append_log("INFO", "RTT 采集已停止：GDB 服务需要独占目标")
+            else:
+                self.variables.apply_status(data)
+                self._update_watch_pill()
+                self._append_log("INFO", "变量采样已停止：GDB 服务需要独占目标")
+            self._gdb_next()
+            self._update_enabled()
+            return
         handlers = {
             "discover": self._on_discover,
             "connect": self._on_connect,
@@ -1565,6 +2058,11 @@ class MainWindow(QMainWindow):
             "rtt_send": self._on_rtt_send,
             "core_snapshot": self._on_core_snapshot,
             "read_mmio": self._on_read_mmio,
+            "gdb_start": lambda data: self._on_gdb("gdb_start", data),
+            "gdb_stop": lambda data: self._on_gdb("gdb_stop", data),
+            "gdb_status": self._apply_gdb,
+            "openocd_command": self._on_openocd_command,
+            "flow_run": self._on_flow_run,
         }
         handler = handlers.get(command)
         if handler:
@@ -1578,6 +2076,8 @@ class MainWindow(QMainWindow):
     def _on_discover(self, data: dict) -> None:
         discovery = parse_discovery(data)
         self.connection.set_discovery(discovery)
+        self._sync_serial_probe()
+        self._serial_refresh()  # Ports of the probes found are marked (same USB serial number).
         found = f"发现 {discovery.summary()}" if discovery.probes else "未发现探针"
         problems = discovery.problems()
         seen = (found, tuple(driver.text() for driver in problems), discovery.typed)
@@ -1615,6 +2115,8 @@ class MainWindow(QMainWindow):
         self._append_log(
             "INFO", f"已连接 {data.get('target', '')} · {probe} · {data.get('backend', '')} · {state}"
         )
+        if data.get("backend_id") == "openocd" and "program" not in (data.get("capabilities") or []):
+            self._append_log("INFO", OPENOCD_NO_FLASH)
         flow = self._flow
         if flow is None:
             return
@@ -1759,7 +2261,7 @@ class MainWindow(QMainWindow):
     def _refresh_quietly(self) -> None:
         if self._flow is None and self.client.ready and not self.client.busy:
             self._quiet_discover = True  # The failure just shown stays the last word in the status bar.
-            self._submit("discover")
+            self._submit("discover", self.connection.discover_params())
 
     def _failed(self, command: str, message: str, cancelled: bool) -> None:
         detail, self._error = self._error, None
@@ -2412,6 +2914,9 @@ class MainWindow(QMainWindow):
             "erase": {"address": self.erase.address.text(), "length": self.erase.length.text()},
             "backup": self.backup.config_data(),
             "rtt": self.rtt.config_data(),
+            "serial": self.serial.config_data(),
+            "debug": self.device.debug.config_data(),
+            "flows": self.program.flows.config_data(),
             "watch": self.variables.config_data(),
             "diagnostics": self.diagnostics.config_data(),
         }
@@ -2423,6 +2928,10 @@ class MainWindow(QMainWindow):
         erase = data.get("erase") or {}
         self.connection.apply_config(connection)
         self.rtt.apply_config(data.get("rtt"))  # Absent in profiles saved before the RTT page.
+        self.serial.apply_config(data.get("serial"))  # Absent before the serial terminal.
+        self.device.debug.apply_config(data.get("debug"))  # Absent before the debug service.
+        # Absent before automatic verification; relative paths in flows are read from the project's folder.
+        self.program.flows.apply_config(data.get("flows"), self._profile_base)
         self.variables.apply_config(data.get("watch"))  # Absent before the variable page.
         self.diagnostics.apply_config(data.get("diagnostics"))  # Absent before the diagnostics page.
         self.program.base.setText(str(program.get("base_address", "0x00000000")))
@@ -2475,6 +2984,9 @@ class MainWindow(QMainWindow):
             self._apply_profile(settings)
         except (AttributeError, TypeError, ValueError) as exc:
             self._append_log("WARNING", f"部分界面设置无效，已忽略：{exc}")
+        self.connection.apply_local_openocd(ui.get("openocd"))  # Program and commands: this computer only.
+        self.program.flows.apply_view(ui.get("flows"))
+        self.program.set_mode(ui.get("program_mode"))
         geometry = ui.get("geometry")
         if isinstance(geometry, str):
             self.restoreGeometry(QByteArray.fromBase64(geometry.encode("ascii")))
@@ -2490,6 +3002,8 @@ class MainWindow(QMainWindow):
         if ui.get("memory_mode") in (0, 1):
             self.memory.mode.setCurrentIndex(ui["memory_mode"])
         self.rtt.apply_view(ui.get("rtt"))
+        self.serial.apply_view(ui.get("serial"))
+        self._set_terminal_mode("serial" if ui.get("terminal") == "serial" else "rtt")
         self.variables.apply_view(ui.get("watch"))
         self.diagnostics.apply_view(ui.get("diagnostics"))
         window = ui.get("rtt_window")
@@ -2498,6 +3012,12 @@ class MainWindow(QMainWindow):
                 self._rtt_geometry = QByteArray.fromBase64(window["geometry"].encode("ascii"))
             if window.get("detached") is True:  # After this window shows, so the terminal opens on top.
                 QTimer.singleShot(0, lambda: self._closing or self._detach_rtt(activate=False))
+        window = ui.get("serial_window")
+        if isinstance(window, dict):
+            if isinstance(window.get("geometry"), str):
+                self._serial_geometry = QByteArray.fromBase64(window["geometry"].encode("ascii"))
+            if window.get("detached") is True:
+                QTimer.singleShot(0, lambda: self._closing or self._detach_serial(activate=False))
 
     def _settings_data(self) -> dict:
         if not self.console_panel.isHidden():
@@ -2515,6 +3035,12 @@ class MainWindow(QMainWindow):
             "regions": self._known_regions,
             "rtt": self.rtt.view_data(),
             "rtt_window": self._rtt_window_data(),
+            "serial": self.serial.view_data(),
+            "serial_window": self._serial_window_data(),
+            "terminal": self.terminal_mode,
+            "openocd": self.connection.local_openocd(),
+            "program_mode": self.program.mode,
+            "flows": self.program.flows.view_data(),
             "backup_folder": self.backup.folder(),
             "compare": self.compare.config_data(),
             "watch": self.variables.view_data(),
@@ -2529,6 +3055,13 @@ class MainWindow(QMainWindow):
             data["geometry"] = geometry.toBase64().data().decode("ascii")
         return data
 
+    def _serial_window_data(self) -> dict:
+        geometry = self.serial_window.saveGeometry() if self.serial_detached else self._serial_geometry
+        data: dict = {"detached": self.serial_detached}
+        if not geometry.isEmpty():
+            data["geometry"] = geometry.toBase64().data().decode("ascii")
+        return data
+
     def _save_settings(self) -> None:
         try:
             save_profile(self._settings_path, self._settings_data())
@@ -2537,6 +3070,7 @@ class MainWindow(QMainWindow):
 
     def _load_profile(self, path: str) -> bool:
         try:
+            self._profile_base = os.path.dirname(os.path.abspath(path))
             self._apply_profile(load_profile(path))
         except (OSError, ValueError, TypeError, AttributeError, ToolError) as exc:
             self._append_log("ERROR", f"加载项目配置失败：{exc}")
@@ -2649,6 +3183,9 @@ class MainWindow(QMainWindow):
         event.acceptProposedAction()
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        if not self._closing and not self.confirm_gdb_clients("关闭窗口"):
+            event.ignore()
+            return
         if (self.client.busy and not self._lane) or self._flow is not None or self._confirming:
             QMessageBox.information(
                 self, "任务进行中", "任务还在执行。请等它完成，或先取消并等它安全停止，再关闭窗口。"
@@ -2681,4 +3218,9 @@ class MainWindow(QMainWindow):
             self.rtt_window.close()
             self.rtt_window.deleteLater()
             self.rtt_window = None
+        if self.serial_window is not None:
+            self._dock_serial(False)
+            self.serial_window.close()
+            self.serial_window.deleteLater()
+            self.serial_window = None
         event.accept()

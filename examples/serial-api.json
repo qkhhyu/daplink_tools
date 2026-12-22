@@ -1,0 +1,472 @@
+{
+  "description": "docs/serial-api.md 的样例。端口信息取自开发机：COM25 为 DAPLink 虚拟串口，COM3 为 CH343 USB 转串口，COM7/COM8 为 com0com 虚拟串口对。模拟端口 SIM-UART0 的输出是模拟后端的验收依据。时间为 UTC，路径为示例。",
+  "status": "draft",
+  "serial_ports": {
+    "result": {
+      "driver": {
+        "state": "available",
+        "version": "3.5",
+        "code": null,
+        "message": ""
+      },
+      "ports": [
+        {
+          "port": "COM3",
+          "description": "USB-Enhanced-SERIAL CH343",
+          "manufacturer": "wch.cn",
+          "kind": "usb",
+          "vid": 6790,
+          "pid": 21971,
+          "serial_number": "5838000740",
+          "location": "1-2:x.0",
+          "probe": null,
+          "open": false
+        },
+        {
+          "port": "COM7",
+          "description": "com0com - serial port emulator CNCA0",
+          "manufacturer": "Vyacheslav Frolov",
+          "kind": "other",
+          "vid": null,
+          "pid": null,
+          "serial_number": null,
+          "location": null,
+          "probe": null,
+          "open": false
+        },
+        {
+          "port": "COM8",
+          "description": "com0com - serial port emulator CNCB0",
+          "manufacturer": "Vyacheslav Frolov",
+          "kind": "other",
+          "vid": null,
+          "pid": null,
+          "serial_number": null,
+          "location": null,
+          "probe": null,
+          "open": false
+        },
+        {
+          "port": "COM25",
+          "description": "USB 串行设备",
+          "manufacturer": "Microsoft",
+          "kind": "usb",
+          "vid": 3368,
+          "pid": 516,
+          "serial_number": "LCKFB-V1.0.2-139738014532225438713979620560",
+          "location": "1-4:x.1",
+          "probe": {
+            "probe_type": "cmsisdap",
+            "probe_id": "LCKFB-V1.0.2-139738014532225438713979620560"
+          },
+          "open": false
+        }
+      ]
+    },
+    "result_note": "描述、制造商和位置的文字取决于驱动，样例中的 CH343、com0com 两项为示意。",
+    "missing_driver": {
+      "driver": {
+        "state": "missing_dependency",
+        "version": null,
+        "code": "SERIAL_DRIVER_UNAVAILABLE",
+        "message": "缺少 pyserial，串口不可用"
+      },
+      "ports": []
+    },
+    "demo_result": {
+      "driver": {
+        "state": "available",
+        "version": "3.5",
+        "code": null,
+        "message": ""
+      },
+      "ports": [
+        {
+          "port": "SIM-UART0",
+          "description": "模拟串口 · 不访问硬件",
+          "manufacturer": "模拟设备",
+          "kind": "simulated",
+          "vid": null,
+          "pid": null,
+          "serial_number": "DEMO-CMSIS-DAP-001",
+          "location": null,
+          "probe": {
+            "probe_type": "cmsisdap",
+            "probe_id": "DEMO-CMSIS-DAP-001"
+          },
+          "open": false
+        }
+      ]
+    }
+  },
+  "serial_open": {
+    "request": {
+      "port": "COM25",
+      "record_dir": "C:/DAPLinkTools/serial"
+    },
+    "result": {
+      "port": "COM25",
+      "state": "open",
+      "reason": "user",
+      "error": "",
+      "stream_id": "5b0e9c4f2d7a4f1c9a3e6b8d1f2c4a70",
+      "generation": 1,
+      "sequence": 0,
+      "config": {
+        "baudrate": 115200,
+        "bytesize": 8,
+        "parity": "none",
+        "stopbits": 1,
+        "flow_control": "none",
+        "dtr": true,
+        "rts": true,
+        "encoding": "utf-8",
+        "newline": "lf",
+        "auto_reopen": true,
+        "write_timeout_ms": 1000,
+        "record_dir": "C:/DAPLinkTools/serial",
+        "record_keep": true,
+        "record_text": true,
+        "record_raw": true,
+        "record_max_bytes": 10485760,
+        "record_max_files": 0,
+        "record_min_free_bytes": 536870912
+      },
+      "device": {
+        "description": "USB 串行设备",
+        "kind": "usb",
+        "vid": 3368,
+        "pid": 516,
+        "serial_number": "LCKFB-V1.0.2-139738014532225438713979620560",
+        "location": "1-4:x.1"
+      },
+      "rx_bytes": 0,
+      "tx_bytes": 0,
+      "signals": {
+        "cts": false,
+        "dsr": false,
+        "ri": false,
+        "cd": false,
+        "dtr": true,
+        "rts": true
+      },
+      "opened_at": "2026-12-22T02:15:03.101+00:00",
+      "recording": true,
+      "record_path": "C:/DAPLinkTools/serial",
+      "record_keep": true,
+      "record_text": true,
+      "record_raw": true,
+      "record_bytes": 233,
+      "record_files": [
+        "C:/DAPLinkTools/serial/serial-COM25-20261222-101503-5b0e9c4f.log",
+        "C:/DAPLinkTools/serial/serial-COM25-20261222-101503-5b0e9c4f.jsonl"
+      ],
+      "record_error": "",
+      "time": "2026-12-22T02:15:03.105+00:00"
+    }
+  },
+  "serial_data": [
+    {
+      "event": "serial_data",
+      "port": "COM25",
+      "stream_id": "5b0e9c4f2d7a4f1c9a3e6b8d1f2c4a70",
+      "generation": 1,
+      "sequence": 1,
+      "direction": "rx",
+      "received_at": "2026-12-22T02:15:03.120+00:00",
+      "monotonic": 1834.217,
+      "data_b64": "W0lORl0gYm9vdA0K5rg=",
+      "text": "[INF] boot\r\n"
+    },
+    {
+      "event": "serial_data",
+      "port": "COM25",
+      "stream_id": "5b0e9c4f2d7a4f1c9a3e6b8d1f2c4a70",
+      "generation": 1,
+      "sequence": 2,
+      "direction": "rx",
+      "received_at": "2026-12-22T02:15:03.141+00:00",
+      "monotonic": 1834.238,
+      "data_b64": "qeW6pj0yNQ0K",
+      "text": "温度=25\r\n"
+    }
+  ],
+  "serial_data_note": "“温”字的三个字节被拆在两块中：第一块的 text 不含它，第二块补齐。",
+  "serial_send": {
+    "request": {
+      "port": "COM25",
+      "text": "status\r\n"
+    },
+    "result": {
+      "port": "COM25",
+      "written": 8,
+      "requested": 8,
+      "complete": true,
+      "remaining_b64": "",
+      "uncertain_bytes": 0
+    },
+    "partial_note": "rtscts 流控下对方一直拉低 CTS：3000 字节只确认写出第一块，第二块超时。",
+    "partial_result": {
+      "port": "COM25",
+      "written": 1024,
+      "requested": 3000,
+      "complete": false,
+      "remaining_b64": "<第 1025 字节起的 1976 字节>",
+      "uncertain_bytes": 1024
+    }
+  },
+  "serial_set": {
+    "request": {
+      "port": "COM25",
+      "baudrate": 921600
+    },
+    "event": {
+      "event": "serial_state",
+      "port": "COM25",
+      "state": "open",
+      "reason": "settings",
+      "error": "",
+      "stream_id": "5b0e9c4f2d7a4f1c9a3e6b8d1f2c4a70",
+      "generation": 1,
+      "sequence": 2,
+      "config": {
+        "baudrate": 115200,
+        "bytesize": 8,
+        "parity": "none",
+        "stopbits": 1,
+        "flow_control": "none",
+        "dtr": true,
+        "rts": true,
+        "encoding": "utf-8",
+        "newline": "lf",
+        "auto_reopen": true,
+        "write_timeout_ms": 1000,
+        "record_dir": "C:/DAPLinkTools/serial",
+        "record_keep": true,
+        "record_text": true,
+        "record_raw": true,
+        "record_max_bytes": 10485760,
+        "record_max_files": 0,
+        "record_min_free_bytes": 536870912
+      },
+      "device": {
+        "description": "USB 串行设备",
+        "kind": "usb",
+        "vid": 3368,
+        "pid": 516,
+        "serial_number": "LCKFB-V1.0.2-139738014532225438713979620560",
+        "location": "1-4:x.1"
+      },
+      "rx_bytes": 23,
+      "tx_bytes": 8,
+      "signals": {
+        "cts": false,
+        "dsr": false,
+        "ri": false,
+        "cd": false,
+        "dtr": true,
+        "rts": true
+      },
+      "opened_at": "2026-12-22T02:15:03.101+00:00",
+      "recording": true,
+      "record_path": "C:/DAPLinkTools/serial",
+      "record_keep": true,
+      "record_text": true,
+      "record_raw": true,
+      "record_bytes": 702,
+      "record_files": [
+        "C:/DAPLinkTools/serial/serial-COM25-20261222-101503-5b0e9c4f.log",
+        "C:/DAPLinkTools/serial/serial-COM25-20261222-101503-5b0e9c4f.jsonl"
+      ],
+      "record_error": "",
+      "time": "2026-12-22T02:16:10.500+00:00"
+    },
+    "event_note": "实现中 event.config.baudrate 为 921600；样例为简短沿用同一份 config。"
+  },
+  "state_sequence": [
+    {
+      "event": "serial_state",
+      "state": "open",
+      "reason": "user",
+      "generation": 1,
+      "error": ""
+    },
+    {
+      "event": "serial_state",
+      "state": "disconnected",
+      "reason": "unplugged",
+      "generation": 1,
+      "error": "端口已消失：COM25，等待重新打开"
+    },
+    {
+      "event": "serial_state",
+      "state": "open",
+      "reason": "reopened",
+      "generation": 2,
+      "error": ""
+    },
+    {
+      "event": "serial_state",
+      "state": "closed",
+      "reason": "user",
+      "generation": 2,
+      "error": ""
+    }
+  ],
+  "state_sequence_note": "只列出变化的字段；实际事件是完整快照。重新打开后 stream_id 与记录文件不变。",
+  "serial_gap": {
+    "event": "serial_gap",
+    "port": "COM25",
+    "stream_id": "5b0e9c4f2d7a4f1c9a3e6b8d1f2c4a70",
+    "reason": "consumer_slow",
+    "dropped_events": 12,
+    "dropped_bytes": 40960
+  },
+  "errors": [
+    {
+      "event": "error",
+      "command": "serial_open",
+      "code": "SERIAL_PORT_BUSY",
+      "message": "COM25 被其它程序占用或拒绝访问",
+      "details": {
+        "port": "COM25"
+      }
+    },
+    {
+      "event": "error",
+      "command": "serial_open",
+      "code": "SERIAL_PORT_NOT_FOUND",
+      "message": "找不到串口 COM9",
+      "details": {
+        "port": "COM9"
+      }
+    },
+    {
+      "event": "error",
+      "command": "serial_open",
+      "code": "SERIAL_ALREADY_OPEN",
+      "message": "COM25 已经打开",
+      "details": {
+        "port": "COM25"
+      }
+    },
+    {
+      "event": "error",
+      "command": "serial_open",
+      "code": "SERIAL_CONFIG_REJECTED",
+      "message": "COM3 不接受波特率 12000000",
+      "details": {
+        "port": "COM3",
+        "field": "baudrate"
+      }
+    },
+    {
+      "event": "error",
+      "command": "serial_open",
+      "code": "SERIAL_LIMIT",
+      "message": "最多同时打开 4 个串口",
+      "details": {
+        "limit": 4
+      }
+    },
+    {
+      "event": "error",
+      "command": "serial_send",
+      "code": "SERIAL_NOT_OPEN",
+      "message": "COM25 没有打开",
+      "details": {
+        "port": "COM25",
+        "state": "disconnected"
+      }
+    },
+    {
+      "event": "error",
+      "command": "serial_close",
+      "code": "SERIAL_IN_USE",
+      "message": "COM25 正被自动验证使用",
+      "details": {
+        "port": "COM25"
+      }
+    }
+  ],
+  "record": {
+    "files": [
+      "C:/DAPLinkTools/serial/serial-COM25-20261222-101503-5b0e9c4f.log",
+      "C:/DAPLinkTools/serial/serial-COM25-20261222-101503-5b0e9c4f.jsonl"
+    ],
+    "jsonl_header": {
+      "event": "serial_record_header",
+      "version": 1,
+      "port": "COM25",
+      "stream_id": "5b0e9c4f2d7a4f1c9a3e6b8d1f2c4a70",
+      "volume": 1,
+      "started_at": "2026-12-22T02:15:03.101+00:00",
+      "tool_version": "0.1.0",
+      "config": {
+        "baudrate": 115200,
+        "bytesize": 8,
+        "parity": "none",
+        "stopbits": 1,
+        "flow_control": "none",
+        "dtr": true,
+        "rts": true,
+        "encoding": "utf-8",
+        "newline": "lf",
+        "auto_reopen": true,
+        "write_timeout_ms": 1000,
+        "record_dir": "C:/DAPLinkTools/serial",
+        "record_keep": true,
+        "record_text": true,
+        "record_raw": true,
+        "record_max_bytes": 10485760,
+        "record_max_files": 0,
+        "record_min_free_bytes": 536870912
+      },
+      "device": {
+        "description": "USB 串行设备",
+        "kind": "usb",
+        "vid": 3368,
+        "pid": 516,
+        "serial_number": "LCKFB-V1.0.2-139738014532225438713979620560",
+        "location": "1-4:x.1"
+      }
+    },
+    "jsonl_tx": {
+      "event": "serial_data",
+      "port": "COM25",
+      "stream_id": "5b0e9c4f2d7a4f1c9a3e6b8d1f2c4a70",
+      "generation": 1,
+      "direction": "tx",
+      "received_at": "2026-12-22T02:15:05.002+00:00",
+      "monotonic": 1836.099,
+      "data_b64": "c3RhdHVzDQo=",
+      "text": "status\r\n"
+    },
+    "log": [
+      "2026-12-22 10:15:03.120       [INF] boot",
+      "2026-12-22 10:15:03.141       温度=25",
+      "2026-12-22 10:15:05.002     › status",
+      "2026-12-22 10:15:05.010       OK",
+      "2026-12-22 10:15:06.500   ·   端口已断开：COM25，等待重新打开"
+    ],
+    "log_note": "说明行（# 开头）从略。时间为本地时间（UTC+8）。接收列为五个空格，发送为 '   › '，提示为 ' ·   '。"
+  },
+  "simulated_port": {
+    "port": "SIM-UART0",
+    "serial_number": "DEMO-CMSIS-DAP-001",
+    "line_end": "\r\n",
+    "boot": "[UART] Demo boot {n}",
+    "boot_note": "模拟目标复位后开始运行时输出一次，n 与 RTT 的 'Demo boot n' 相同；n 取决于模拟目标复位过的次数。",
+    "replies": {
+      "ping": "pong",
+      "selftest": "selftest: 3 passed, 0 failed",
+      "selftest fail": "selftest: 2 passed, 1 failed"
+    },
+    "other": "echo: {line}",
+    "input_note": "收到的文字按 CR 或 LF 分行，空行忽略；每行回应一行。",
+    "example": {
+      "send_b64": "cGluZw0K",
+      "reply_b64": "cG9uZw0K"
+    }
+  }
+}

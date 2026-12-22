@@ -26,10 +26,11 @@ def main() -> int:
     parser.add_argument("--theme", choices=["light", "dark", "both"], default="both")
     parser.add_argument(
         "--only",
-        choices=["all", "rtt", "probes", "storage", "watch", "fault"],
+        choices=["all", "rtt", "probes", "storage", "watch", "fault", "serial", "flow", "debug"],
         default="all",
         help="capture only the RTT page, the probe list in the simulated probe scenarios, "
-        "backups, comparisons and several images, the variable page, or the diagnostics page",
+        "backups, comparisons and several images, the variable page, the diagnostics page, "
+        "the serial terminal, automatic verification, or the GDB service and OpenOCD",
     )
     parser.add_argument("--native", action="store_true", help="render through the window system")
     args = parser.parse_args()
@@ -474,8 +475,135 @@ def main() -> int:
                 other.close()
                 pump(0.3)
 
+        def serial_states() -> None:
+            """The terminal page on the simulated probe's UART: idle, then open with traffic."""
+            from daplink_tools.backends.demo_uart import PORT
+
+            window._navigate(PAGES.index("rtt"))
+            window._set_terminal_mode("serial")
+            serial = window.serial
+            serial.record_dir.setText(str(output / "serial-logs"))
+            wait(lambda: serial.port_combo.findData(PORT) >= 0)
+            index = serial.port_combo.findData(PORT)
+            serial.port_combo.setCurrentIndex(index)
+            serial._port_chosen(index)
+            save("80-serial-idle")
+            serial.open_button.click()
+            wait(lambda: serial.snapshot.get("state") == "open")
+            if not window.connected:
+                window._connect_clicked()
+                wait(lambda: idle() and window.connected)
+            window._control("reset")
+            wait(lambda: "[UART] Demo boot" in serial.visible_text())
+            wait(idle)
+            for text in ("help", "ping"):
+                serial.input.setText(text)
+                serial._send()
+            wait(lambda: "pong" in serial.visible_text())
+            save("81-serial-open")
+            serial.open_button.click()
+            wait(lambda: serial.snapshot.get("state") == "closed")
+            window._set_terminal_mode("rtt")
+
+        def flow_states() -> None:
+            """Automatic verification on the program page: editing, a passed run and a failed one."""
+            from daplink_tools.ui.flow_panel import new_flow
+
+            sample = Path(__file__).resolve().parents[1] / "examples" / "sample-firmware" / "sample.elf"
+            window._navigate(0)
+            window._choose_firmware(str(sample))
+            wait(lambda: window._image is not None)
+            window.program.set_mode(1)
+            flows = window.program.flows
+            flows.report_dir = str(output / "reports")
+            flows._show_report_dir()
+            flow = new_flow("启动自检")
+            flow["sources"] = {
+                "rtt": {"kind": "rtt", "elf": str(sample)},
+                "uart": {"kind": "serial", "port": "probe", "baudrate": 115200},
+            }
+            flow["steps"] = [
+                {"type": "program", "use_program_images": True, "run_after": True},
+                {"type": "wait", "source": "rtt", "match": {"contains": "RTT ready"}, "timeout_ms": 10000},
+                {"type": "wait", "source": "uart", "match": {"regex": r"^\[UART\] Demo boot (\d+)$"}},
+                {"type": "send", "source": "uart", "text": "selftest\r\n"},
+                {
+                    "type": "wait",
+                    "source": "uart",
+                    "match": {"regex": r"^selftest: (\d+) passed, 0 failed$"},
+                    "fail": [{"regex": r"[1-9]\d* failed"}],
+                    "timeout_ms": 3000,
+                },
+                {"type": "observe", "source": "rtt", "duration_ms": 1500, "fail": [{"contains": "[ERR]"}]},
+            ]
+            flows.add_draft(flow)
+            rows = [flows.items.item(row).data(256) for row in range(flows.items.count())]
+            flows.items.setCurrentRow(rows.index(("step", 4)))
+            save("85-flow-editor")
+            flows._run()
+            wait(idle, timeout=40.0)
+            flows.items.setCurrentRow(rows.index(("step", 4)))
+            save("86-flow-passed")
+            draft = flows.draft()
+            draft["steps"][3]["text"] = "selftest fail\r\n"
+            flows._fill_items(("settings",))
+            flows._run()
+            wait(idle, timeout=40.0)
+            flows.items.setCurrentRow(rows.index(("step", 4)))
+            save("87-flow-failed")
+            window.program.set_mode(0)
+
+        def debug_states() -> None:
+            """The GDB service on the device page, then the OpenOCD backend with its console."""
+            import socket
+
+            window.confirm_gdb_takeover = lambda busy: True  # Preview: no question dialogs.
+            window.confirm_gdb_clients = lambda action: True
+            if not window.connected:
+                window._connect_clicked()
+                wait(lambda: idle() and window.connected)
+            window._navigate(PAGES.index("device"))
+            card = window.device.debug
+            card.port.setText("0")  # A free port: 3333 may be taken on this computer.
+            window._gdb_start(card.params())
+            wait(lambda: idle() and window.gdb_owned)
+            window.device.scroll.ensureWidgetVisible(window.device.debug, 0, 0)
+            save("90-gdb-listening")
+            client = socket.create_connection(("127.0.0.1", window._gdb["port"]), timeout=5)
+            try:
+                wait(lambda: window._gdb.get("state") == "attached")
+                save("91-gdb-attached")
+            finally:
+                client.close()
+            wait(lambda: window._gdb.get("state") == "listening")
+            window._gdb_stop()
+            wait(lambda: idle() and not window.gdb_owned)
+            window._disconnect()
+            wait(lambda: idle() and not window.connected)
+            bar = window.connection
+            bar.backend.setCurrentIndex(bar.backend.findData("openocd"))
+            bar.popover.show_below(bar.settings_button)
+            save("92-connection-openocd", bar.popover)
+            bar.popover.hide()
+            window._connect_clicked()
+            wait(lambda: idle() and window.connected)
+            console = window.device.console
+            for command in ("flash banks", "targets"):
+                console.input.setText(command)
+                console._send()
+                wait(idle)
+            window.device.scroll.ensureWidgetVisible(console, 0, 0)
+            save("93-device-openocd")
+            window._disconnect()
+            wait(lambda: idle() and not window.connected)
+            bar.backend.setCurrentIndex(bar.backend.findData("pyocd"))
+            card.port.setText("3333")
+
         try:
             wait(lambda: idle() and window.connection.probe_count() == 2)
+            if args.only in ("serial", "flow", "debug"):
+                {"serial": serial_states, "flow": flow_states, "debug": debug_states}[args.only]()
+                continue
             if args.only == "rtt":
                 rtt_states()
                 continue
@@ -576,6 +704,9 @@ def main() -> int:
             storage_states()
             watch_states()
             fault_states()
+            serial_states()
+            flow_states()
+            debug_states()
         except TimeoutError as exc:
             errors.append(f"{mode}: {exc}")
         finally:

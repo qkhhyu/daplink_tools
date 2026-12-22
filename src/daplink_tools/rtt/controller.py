@@ -54,6 +54,7 @@ class RttController:
         self._cursor = 0
         self._phase = ""
         self._last_fault: dict | None = None
+        self.taps: list[Callable[[dict], None]] = []  # Readers of the received text (flow/host.py).
 
     def status(self) -> dict:
         return {
@@ -375,6 +376,8 @@ class RttController:
         }
         if direction == "up":
             event["sequence"] = self.sequence
+            for tap in list(self.taps):
+                tap(event)
             self._publish(event)
         else:
             self._store(event)

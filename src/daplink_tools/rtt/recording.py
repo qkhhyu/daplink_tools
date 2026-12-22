@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import glob
 import json
 import os
 import shutil
@@ -7,7 +8,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Callable
 
 from daplink_tools import __version__
 
@@ -53,12 +54,28 @@ class RotatingCapture:
         config: dict | None = None,
         connection: dict | None = None,
         started_at: datetime | None = None,
+        prefix: str = "rtt",
+        header_event: str = "rtt_record_header",
+        header_version: int = 2,
+        header_fields: dict | None = None,
+        textlog: TextLog | None = None,
+        text_header: Callable[[dict], str] | None = None,
+        label: str = "RTT",
     ):
+        """``prefix`` … ``label`` let other sources (serial ports, docs/serial-api.md#记录) share the files'
+        rules: ``header_fields`` replace the RTT ``connection`` in the header, ``textlog`` and ``text_header``
+        format the text files, ``label`` names the source in error messages."""
         self.directory = Path(directory).expanduser().resolve()
         self.directory.mkdir(parents=True, exist_ok=True)
         self.started_at = (started_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
-        self.prefix = f"rtt-{self.started_at.astimezone():%Y%m%d-%H%M%S}-{stream_id[:8]}"
+        self.prefix = f"{prefix}-{self.started_at.astimezone():%Y%m%d-%H%M%S}-{stream_id[:8]}"
         self.stream_id, self.config, self.connection = stream_id, config or {}, connection or {}
+        self.header_event, self.header_version, self.header_fields = (
+            header_event,
+            header_version,
+            header_fields,
+        )
+        self.text_header, self.label = text_header or format_text_header, label
         self.keep, self.text, self.raw = keep, text, raw
         self.max_bytes, self.max_files, self.min_free_bytes = max_bytes, max_files, min_free_bytes
         self.volumes: list[Volume] = []
@@ -67,7 +84,7 @@ class RotatingCapture:
         self.bytes = self._since_check = 0
         self.active = True
         self.changed = False
-        self.textlog = TextLog()
+        self.textlog = textlog or TextLog()
         self._lease_path = self.directory / f"{self.prefix}.lock"
         self._lease = None
         self._owns_lease = False
@@ -109,18 +126,19 @@ class RotatingCapture:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     @classmethod
-    def clean_stale(cls, directory: str) -> None:
-        """Remove abandoned temporary logs only; live captures are locked."""
+    def clean_stale(cls, directory: str, prefix: str = "rtt") -> None:
+        """Remove abandoned temporary logs of ``prefix`` only; live captures are locked."""
         root = Path(directory).expanduser().resolve()
         if not root.is_dir():
             return
+        parts = prefix.count("-") + 4  # prefix, date, time, ID; a later volume adds "-002".
         groups: dict[Path, list[Path]] = {}
-        for path in root.glob("rtt-*.part"):
+        for path in root.glob(f"{glob.escape(prefix)}-*.part"):
             base = path.name.split(".", 1)[0]
-            if len(base.split("-")) >= 5 and base.rsplit("-", 1)[-1].isdigit():
+            if len(base.split("-")) > parts and base.rsplit("-", 1)[-1].isdigit():
                 base = base.rsplit("-", 1)[0]
             groups.setdefault(root / f"{base}.lock", []).append(path)
-        for lease in root.glob("rtt-*.lock"):
+        for lease in root.glob(f"{glob.escape(prefix)}-*.lock"):
             groups.setdefault(lease, [])
         for lease, paths in groups.items():
             if lease in cls._live or lease.is_symlink():
@@ -173,21 +191,21 @@ class RotatingCapture:
 
     def _check_space(self):
         if self.min_free_bytes and shutil.disk_usage(self.directory).free < self.min_free_bytes:
-            raise SpaceError(f"RTT 记录剩余空间低于 {self.min_free_bytes} 字节下限")
+            raise SpaceError(f"{self.label} 记录剩余空间低于 {self.min_free_bytes} 字节下限")
         self._since_check = 0
 
     def _header(self, kind: str, index: int) -> bytes:
         header = {
-            "event": "rtt_record_header",
-            "version": 2,
+            "event": self.header_event,
+            "version": self.header_version,
             "stream_id": self.stream_id,
             "volume": index,
             "started_at": self.started_at.isoformat(timespec="milliseconds"),
             "tool_version": __version__,
             "config": self.config,
-            "connection": self.connection,
+            **({"connection": self.connection} if self.header_fields is None else self.header_fields),
         }
-        return self._json(header) if kind == "jsonl" else format_text_header(header).encode("utf-8")
+        return self._json(header) if kind == "jsonl" else self.text_header(header).encode("utf-8")
 
     @staticmethod
     def _json(event: dict) -> bytes:
@@ -198,7 +216,7 @@ class RotatingCapture:
             self._check_space()
         written = volume.handle.write(raw)
         if written != len(raw):
-            raise OSError("RTT 日志未完整写入")
+            raise OSError(f"{self.label} 日志未完整写入")
         volume.handle.flush()
         volume.size += written
         self.bytes += written
@@ -217,7 +235,7 @@ class RotatingCapture:
         path = Path(str(base) + ("" if self.keep else ".part"))
         counterpart = Path(str(base) + ".part") if self.keep else base
         if counterpart.exists():
-            raise FileExistsError(f"RTT 日志已存在：{counterpart}")
+            raise FileExistsError(f"{self.label} 日志已存在：{counterpart}")
         volume = Volume(kind, path, index, handle=path.open("xb"))
         self.volumes.append(volume)
         self.current[kind] = volume
@@ -251,7 +269,8 @@ class RotatingCapture:
         payload = self._json(event) if self.raw else b""
         # A record notification describes the volume created by the preceding event. Let the
         # notification follow it in that volume, rather than recursively rotating itself.
-        if self.raw and event.get("event") != "rtt_record" and self._needs_rotation("jsonl", len(payload)):
+        notice = str(event.get("event", "")).endswith("_record")
+        if self.raw and not notice and self._needs_rotation("jsonl", len(payload)):
             if self.text:
                 self._lines(self.textlog.flush())
             self._rotate("jsonl")
@@ -265,11 +284,16 @@ class RotatingCapture:
         if self.active and self.text:
             self._lines(self.textlog.flush(idle_at=now))
 
+    def flush_text(self):
+        """Write unfinished lines now, e.g. before a serial port changes its encoding or line ending."""
+        if self.active and self.text:
+            self._lines(self.textlog.flush())
+
     def set_keep(self, keep: bool):
         self.keep = keep
         self._save_intent()
         if not self.volumes or any(not v.path.exists() for v in self.volumes):
-            raise OSError("本次 RTT 记录文件已不存在")
+            raise OSError(f"本次 {self.label} 记录文件已不存在")
         for volume in self.current.values():
             if volume.handle:
                 volume.handle.close()

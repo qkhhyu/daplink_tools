@@ -560,15 +560,17 @@ def test_title_state_and_actions_share_one_row(page):
         page.window_button,
     ):
         assert header.isAncestorOf(widget)
-        assert abs(center_row(widget, header) - center_row(page.title, header)) <= 2
-    assert page.subtitle.isHidden() and "采集在后台进行" in page.title.toolTip()
+        assert abs(center_row(widget, header) - center_row(page.mode_switch, header)) <= 2
+    # The "RTT / 串口" switch names the page in the main window and carries its description.
+    assert page.title.isHidden() and page.mode_switch.isVisible()
+    assert page.subtitle.isHidden() and "采集在后台进行" in page.mode_switch.toolTip()
 
 
 def test_a_narrow_page_keeps_state_and_actions_in_the_row(qtbot, page, tmp_path):
     page.set_snapshot(record_snapshot(tmp_path))
     page.set_target(True, "HALTED")  # The longest row: logging, and the target needs resuming.
     page.set_actions(start=True, stop=True, pause=True, resume=True)
-    assert page.header_level == 0 and page.title.isVisible() and page.counters.isVisible()
+    assert page.header_level == 0 and page.mode_switch.isVisible() and page.counters.isVisible()
     assert page.keep_button.text() == "保存日志" and page.record_button.text() == "记录中 · 12.0 KiB"
     levels = []
     # The title goes first, then the counters, then labels. Where each goes depends on the font.
@@ -580,12 +582,15 @@ def test_a_narrow_page_keeps_state_and_actions_in_the_row(qtbot, page, tmp_path)
         for widget in (page.state_title, page.record_button, page.target_button, page.keep_button):
             assert widget.isVisible(), (width, widget)
     assert levels == sorted(levels) and levels[0] == 0 and levels[-1] == 3
-    assert page.title.isHidden() and page.counters.isHidden()
+    assert page.mode_switch.isVisible() and page.counters.isHidden()
     assert page.settings_button.text() == "" and page.keep_button.text() == ""
+    assert page.pause_button.text() == "" and page.stop_button.text() == ""
+    assert page.pause_button.accessibleName() == "暂停采集" and "暂停采集" in page.pause_button.toolTip()
     assert page.target_button.text() == "继续运行" and page.record_button.text() == "12.0 KiB"
     page.resize(1400, 800)
     qtbot.waitUntil(lambda: page.header_level == 0)
-    assert page.title.isVisible() and page.counters.isVisible()
+    assert page.mode_switch.isVisible() and page.counters.isVisible()
+    assert page.pause_button.text() == "暂停采集" and page.stop_button.text() == "停止"
     assert page.target_button.text() == "目标已暂停 · 继续运行"
     assert page.keep_button.text() == "保存日志" and page.record_button.text() == "记录中 · 12.0 KiB"
 

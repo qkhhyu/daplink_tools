@@ -1,0 +1,1141 @@
+{
+  "description": "docs/flow-api.md 的样例。新启动的模拟 worker 第一次运行 boot_check 时，烧录前后的两次复位使启动序号为 3。输出文字与模拟后端一致：模拟目标复位后 RTT 通道 0 输出 '[INF] Demo boot n; RTT ready'，收到 RTT 下行数据后在通道 0 回显 '[ECHO] …'，通道 1 每秒 '[DBG] heartbeat'；模拟串口 SIM-UART0 的输出见 examples/serial-api.json 的 simulated_port。时间为 UTC，t_ms 从流程开始计时，路径为示例。",
+  "status": "draft",
+  "canonical_json": "flow.sha256 的输入：键排序、无空白（separators=(',', ':')）、ensure_ascii=False 的 UTF-8。",
+  "flows": {
+    "boot_check": {
+      "format": "daplink-tools/flow",
+      "version": 1,
+      "name": "启动自检（模拟）",
+      "sources": {
+        "rtt": {
+          "kind": "rtt"
+        },
+        "uart": {
+          "kind": "serial",
+          "port": "probe",
+          "baudrate": 115200
+        }
+      },
+      "fail": [
+        {
+          "regex": "HardFault|ASSERTION FAIL"
+        }
+      ],
+      "steps": [
+        {
+          "type": "program",
+          "files": [
+            {
+              "path": "examples/sample-firmware/sample.elf"
+            }
+          ]
+        },
+        {
+          "type": "wait",
+          "source": "rtt",
+          "channel": 0,
+          "match": {
+            "contains": "RTT ready"
+          },
+          "timeout_ms": 10000
+        },
+        {
+          "type": "wait",
+          "source": "uart",
+          "match": {
+            "regex": "^\\[UART\\] Demo boot (\\d+)$"
+          },
+          "timeout_ms": 2000
+        },
+        {
+          "type": "send",
+          "source": "uart",
+          "text": "selftest\r\n"
+        },
+        {
+          "type": "wait",
+          "source": "uart",
+          "match": {
+            "regex": "^selftest: (\\d+) passed, 0 failed$"
+          },
+          "fail": [
+            {
+              "regex": "[1-9]\\d* failed"
+            }
+          ],
+          "timeout_ms": 2000
+        },
+        {
+          "type": "send",
+          "source": "rtt",
+          "channel": 0,
+          "text": "ping\n"
+        },
+        {
+          "type": "wait",
+          "source": "rtt",
+          "channel": 0,
+          "match": {
+            "contains": "[ECHO] ping"
+          },
+          "timeout_ms": 2000
+        },
+        {
+          "type": "observe",
+          "source": "rtt",
+          "duration_ms": 1500,
+          "fail": [
+            {
+              "contains": "[ERR]"
+            }
+          ]
+        }
+      ],
+      "on_failure": {
+        "snapshot": true
+      },
+      "timeout_ms": 60000
+    },
+    "selftest_fail": {
+      "format": "daplink-tools/flow",
+      "version": 1,
+      "name": "自检失败（模拟）",
+      "sources": {
+        "rtt": {
+          "kind": "rtt"
+        },
+        "uart": {
+          "kind": "serial",
+          "port": "probe",
+          "baudrate": 115200
+        }
+      },
+      "fail": [
+        {
+          "regex": "HardFault|ASSERTION FAIL"
+        }
+      ],
+      "steps": [
+        {
+          "type": "program",
+          "files": [
+            {
+              "path": "examples/sample-firmware/sample.elf"
+            }
+          ]
+        },
+        {
+          "type": "wait",
+          "source": "rtt",
+          "channel": 0,
+          "match": {
+            "contains": "RTT ready"
+          },
+          "timeout_ms": 10000
+        },
+        {
+          "type": "wait",
+          "source": "uart",
+          "match": {
+            "regex": "^\\[UART\\] Demo boot (\\d+)$"
+          },
+          "timeout_ms": 2000
+        },
+        {
+          "type": "send",
+          "source": "uart",
+          "text": "selftest fail\r\n"
+        },
+        {
+          "type": "wait",
+          "source": "uart",
+          "match": {
+            "regex": "^selftest: (\\d+) passed, 0 failed$"
+          },
+          "fail": [
+            {
+              "regex": "[1-9]\\d* failed"
+            }
+          ],
+          "timeout_ms": 2000
+        },
+        {
+          "type": "send",
+          "source": "rtt",
+          "channel": 0,
+          "text": "ping\n"
+        },
+        {
+          "type": "wait",
+          "source": "rtt",
+          "channel": 0,
+          "match": {
+            "contains": "[ECHO] ping"
+          },
+          "timeout_ms": 2000
+        },
+        {
+          "type": "observe",
+          "source": "rtt",
+          "duration_ms": 1500,
+          "fail": [
+            {
+              "contains": "[ERR]"
+            }
+          ]
+        }
+      ],
+      "on_failure": {
+        "snapshot": true
+      },
+      "timeout_ms": 60000
+    },
+    "match_timeout": {
+      "format": "daplink-tools/flow",
+      "version": 1,
+      "name": "等待超时（模拟）",
+      "sources": {
+        "rtt": {
+          "kind": "rtt"
+        }
+      },
+      "steps": [
+        {
+          "type": "reset"
+        },
+        {
+          "type": "wait",
+          "source": "rtt",
+          "channel": 0,
+          "match": {
+            "contains": "never printed"
+          },
+          "timeout_ms": 1000
+        }
+      ],
+      "on_failure": {
+        "snapshot": false
+      }
+    }
+  },
+  "expected": {
+    "boot_check": {
+      "result": "passed"
+    },
+    "selftest_fail": {
+      "result": "failed",
+      "code": "FLOW_FAIL_MATCHED",
+      "step": 4
+    },
+    "match_timeout": {
+      "result": "failed",
+      "code": "FLOW_MATCH_TIMEOUT",
+      "step": 1
+    }
+  },
+  "invalid": [
+    {
+      "flow_patch": {
+        "steps[1].match": {
+          "contains": "RTT ready",
+          "regex": "RTT"
+        }
+      },
+      "path": "steps[1].match",
+      "message": "条件只能有 contains 或 regex 其中一个"
+    },
+    {
+      "flow_patch": {
+        "steps[1].timeout_ms": true
+      },
+      "path": "steps[1].timeout_ms",
+      "message": "timeout_ms 必须是整数"
+    },
+    {
+      "flow_patch": {
+        "steps[2].source": "console"
+      },
+      "path": "steps[2].source",
+      "message": "没有名为 console 的来源"
+    },
+    {
+      "flow_patch": {
+        "steps[4].match": {
+          "regex": "selftest: ("
+        }
+      },
+      "path": "steps[4].match.regex",
+      "message": "正则表达式无效：missing ), unterminated subpattern at position 10"
+    },
+    {
+      "flow_patch": {
+        "steps[7].fail": [],
+        "fail": []
+      },
+      "path": "steps[7]",
+      "message": "observe 至少需要一个失败条件"
+    },
+    {
+      "flow_patch": {
+        "steps[0].command": "make flash"
+      },
+      "path": "steps[0].command",
+      "message": "未知字段 command"
+    },
+    {
+      "flow_patch": {
+        "version": 2
+      },
+      "path": "version",
+      "message": "不支持的流程版本 2"
+    }
+  ],
+  "invalid_note": "flow_patch 以 boot_check 为基础，按路径替换或增加字段；错误事件为 FLOW_INVALID，details 为 path 与 message。",
+  "flow_run": {
+    "request": {
+      "flow": "<flows.boot_check>",
+      "base_dir": "E:/source/daplink_tools",
+      "report_dir": "C:/DAPLinkTools/reports"
+    },
+    "events": [
+      {
+        "event": "flow_step",
+        "id": "6a1f0c9e7b2d4e8fa1c3b5d7e9f02468",
+        "run_id": "c2b7e15a90d44f6b8c0e3a7d5f219b64",
+        "index": 0,
+        "type": "program",
+        "label": "烧录 sample.elf",
+        "status": "running",
+        "started_ms": 35
+      },
+      {
+        "event": "progress",
+        "id": "6a1f0c9e7b2d4e8fa1c3b5d7e9f02468",
+        "phase": "擦写",
+        "value": 1.0
+      },
+      {
+        "event": "flow_step",
+        "id": "6a1f0c9e7b2d4e8fa1c3b5d7e9f02468",
+        "run_id": "c2b7e15a90d44f6b8c0e3a7d5f219b64",
+        "index": 0,
+        "type": "program",
+        "label": "烧录 sample.elf",
+        "status": "passed",
+        "started_ms": 35,
+        "duration_ms": 612,
+        "detail": {
+          "files": [
+            {
+              "path": "examples/sample-firmware/sample.elf",
+              "resolved": "E:/source/daplink_tools/examples/sample-firmware/sample.elf",
+              "size": 14132,
+              "sha256": "d9e9a6fe3b9b0ff13380d323b974e2a90f5ddf0f01695432b98f1f92122569c8"
+            }
+          ],
+          "bytes": 236,
+          "verified": true,
+          "run_after": true,
+          "state": "RUNNING"
+        }
+      },
+      {
+        "event": "flow_step",
+        "id": "6a1f0c9e7b2d4e8fa1c3b5d7e9f02468",
+        "run_id": "c2b7e15a90d44f6b8c0e3a7d5f219b64",
+        "index": 1,
+        "type": "wait",
+        "label": "等待 RTT 0：RTT ready",
+        "status": "running",
+        "started_ms": 647
+      },
+      {
+        "event": "flow_step",
+        "id": "6a1f0c9e7b2d4e8fa1c3b5d7e9f02468",
+        "run_id": "c2b7e15a90d44f6b8c0e3a7d5f219b64",
+        "index": 1,
+        "type": "wait",
+        "label": "等待 RTT 0：RTT ready",
+        "status": "passed",
+        "started_ms": 647,
+        "duration_ms": 41,
+        "detail": {
+          "source": "rtt",
+          "channel": 0,
+          "condition": {
+            "contains": "RTT ready"
+          },
+          "timeout_ms": 10000,
+          "matched": {
+            "t_ms": 688,
+            "offset_ms": 41,
+            "channel": 0,
+            "line": "[INF] Demo boot 3; RTT ready",
+            "groups": [],
+            "partial": false
+          }
+        }
+      }
+    ],
+    "events_note": "只列出前两步；progress 的 phase 与 value 与单独烧录相同。",
+    "report_passed": {
+      "format": "daplink-tools/flow-report",
+      "version": 1,
+      "run_id": "c2b7e15a90d44f6b8c0e3a7d5f219b64",
+      "result": "passed",
+      "reason": null,
+      "started_at": "2026-12-22T02:15:00.214+00:00",
+      "finished_at": "2026-12-22T02:15:02.504+00:00",
+      "duration_ms": 2290,
+      "flow": {
+        "name": "启动自检（模拟）",
+        "steps": 8,
+        "sha256": "70726248a7e6d91f12526e8fb0165f9fab14f0dea40b62b0e19d1a90abc67e23",
+        "definition": {
+          "format": "daplink-tools/flow",
+          "version": 1,
+          "name": "启动自检（模拟）",
+          "sources": {
+            "rtt": {
+              "kind": "rtt"
+            },
+            "uart": {
+              "kind": "serial",
+              "port": "probe",
+              "baudrate": 115200
+            }
+          },
+          "fail": [
+            {
+              "regex": "HardFault|ASSERTION FAIL"
+            }
+          ],
+          "steps": [
+            {
+              "type": "program",
+              "files": [
+                {
+                  "path": "examples/sample-firmware/sample.elf"
+                }
+              ]
+            },
+            {
+              "type": "wait",
+              "source": "rtt",
+              "channel": 0,
+              "match": {
+                "contains": "RTT ready"
+              },
+              "timeout_ms": 10000
+            },
+            {
+              "type": "wait",
+              "source": "uart",
+              "match": {
+                "regex": "^\\[UART\\] Demo boot (\\d+)$"
+              },
+              "timeout_ms": 2000
+            },
+            {
+              "type": "send",
+              "source": "uart",
+              "text": "selftest\r\n"
+            },
+            {
+              "type": "wait",
+              "source": "uart",
+              "match": {
+                "regex": "^selftest: (\\d+) passed, 0 failed$"
+              },
+              "fail": [
+                {
+                  "regex": "[1-9]\\d* failed"
+                }
+              ],
+              "timeout_ms": 2000
+            },
+            {
+              "type": "send",
+              "source": "rtt",
+              "channel": 0,
+              "text": "ping\n"
+            },
+            {
+              "type": "wait",
+              "source": "rtt",
+              "channel": 0,
+              "match": {
+                "contains": "[ECHO] ping"
+              },
+              "timeout_ms": 2000
+            },
+            {
+              "type": "observe",
+              "source": "rtt",
+              "duration_ms": 1500,
+              "fail": [
+                {
+                  "contains": "[ERR]"
+                }
+              ]
+            }
+          ],
+          "on_failure": {
+            "snapshot": true
+          },
+          "timeout_ms": 60000
+        }
+      },
+      "environment": {
+        "tool_version": "0.1.0",
+        "backend": "DEMO · 不访问硬件",
+        "backend_id": "pyocd",
+        "probe": {
+          "backend": "pyocd",
+          "probe_type": "cmsisdap",
+          "probe_id": "DEMO-CMSIS-DAP-001"
+        },
+        "target": "nRF54L15 (模拟)",
+        "frequency": 10000000,
+        "connect_mode": "attach",
+        "reset_type": "default"
+      },
+      "sources": {
+        "rtt": {
+          "kind": "rtt",
+          "started_by_flow": true,
+          "address": 536936448,
+          "config": {
+            "address": null,
+            "elf": "",
+            "scan_start": null,
+            "scan_size": null,
+            "up_channels": null,
+            "search_timeout_ms": 10000,
+            "poll_interval_ms": 20,
+            "encoding": "utf-8"
+          },
+          "record_files": [
+            "C:/DAPLinkTools/reports/rtt-20261222-101500-3f9a1c2e.log"
+          ]
+        },
+        "uart": {
+          "kind": "serial",
+          "opened_by_flow": true,
+          "port": "SIM-UART0",
+          "port_from": "probe",
+          "config": {
+            "baudrate": 115200,
+            "bytesize": 8,
+            "parity": "none",
+            "stopbits": 1,
+            "flow_control": "none",
+            "dtr": true,
+            "rts": true,
+            "encoding": "utf-8",
+            "newline": "lf"
+          },
+          "device": {
+            "description": "模拟串口 · 不访问硬件",
+            "kind": "simulated",
+            "serial_number": "DEMO-CMSIS-DAP-001"
+          },
+          "record_files": [
+            "C:/DAPLinkTools/reports/serial-SIM-UART0-20261222-101500-8d2e4b61.log"
+          ]
+        }
+      },
+      "steps": [
+        {
+          "index": 0,
+          "type": "program",
+          "label": "烧录 sample.elf",
+          "status": "passed",
+          "started_ms": 35,
+          "duration_ms": 612,
+          "detail": {
+            "files": [
+              {
+                "path": "examples/sample-firmware/sample.elf",
+                "resolved": "E:/source/daplink_tools/examples/sample-firmware/sample.elf",
+                "size": 14132,
+                "sha256": "d9e9a6fe3b9b0ff13380d323b974e2a90f5ddf0f01695432b98f1f92122569c8"
+              }
+            ],
+            "bytes": 236,
+            "verified": true,
+            "run_after": true,
+            "state": "RUNNING"
+          }
+        },
+        {
+          "index": 1,
+          "type": "wait",
+          "label": "等待 RTT 0：RTT ready",
+          "status": "passed",
+          "started_ms": 647,
+          "duration_ms": 41,
+          "detail": {
+            "source": "rtt",
+            "channel": 0,
+            "condition": {
+              "contains": "RTT ready"
+            },
+            "timeout_ms": 10000,
+            "matched": {
+              "t_ms": 688,
+              "offset_ms": 41,
+              "channel": 0,
+              "line": "[INF] Demo boot 3; RTT ready",
+              "groups": [],
+              "partial": false
+            }
+          }
+        },
+        {
+          "index": 2,
+          "type": "wait",
+          "label": "等待 uart：^\\[UART\\] Demo boot (\\d+)$",
+          "status": "passed",
+          "started_ms": 688,
+          "duration_ms": 0,
+          "detail": {
+            "source": "uart",
+            "condition": {
+              "regex": "^\\[UART\\] Demo boot (\\d+)$"
+            },
+            "timeout_ms": 2000,
+            "matched": {
+              "t_ms": 652,
+              "offset_ms": -36,
+              "channel": null,
+              "line": "[UART] Demo boot 3",
+              "groups": [
+                "3"
+              ],
+              "partial": false
+            }
+          }
+        },
+        {
+          "index": 3,
+          "type": "send",
+          "label": "发送到 uart：selftest\\r\\n",
+          "status": "passed",
+          "started_ms": 688,
+          "duration_ms": 2,
+          "detail": {
+            "source": "uart",
+            "bytes": 10,
+            "text": "selftest\\r\\n",
+            "complete": true
+          }
+        },
+        {
+          "index": 4,
+          "type": "wait",
+          "label": "等待 uart：^selftest: (\\d+) passed, 0 failed$",
+          "status": "passed",
+          "started_ms": 690,
+          "duration_ms": 23,
+          "detail": {
+            "source": "uart",
+            "condition": {
+              "regex": "^selftest: (\\d+) passed, 0 failed$"
+            },
+            "timeout_ms": 2000,
+            "matched": {
+              "t_ms": 713,
+              "offset_ms": 23,
+              "channel": null,
+              "line": "selftest: 3 passed, 0 failed",
+              "groups": [
+                "3"
+              ],
+              "partial": false
+            }
+          }
+        },
+        {
+          "index": 5,
+          "type": "send",
+          "label": "发送到 RTT 0：ping\\n",
+          "status": "passed",
+          "started_ms": 713,
+          "duration_ms": 1,
+          "detail": {
+            "source": "rtt",
+            "channel": 0,
+            "bytes": 5,
+            "text": "ping\\n",
+            "complete": true
+          }
+        },
+        {
+          "index": 6,
+          "type": "wait",
+          "label": "等待 RTT 0：[ECHO] ping",
+          "status": "passed",
+          "started_ms": 714,
+          "duration_ms": 38,
+          "detail": {
+            "source": "rtt",
+            "channel": 0,
+            "condition": {
+              "contains": "[ECHO] ping"
+            },
+            "timeout_ms": 2000,
+            "matched": {
+              "t_ms": 752,
+              "offset_ms": 38,
+              "channel": 0,
+              "line": "[ECHO] ping",
+              "groups": [],
+              "partial": false
+            }
+          }
+        },
+        {
+          "index": 7,
+          "type": "observe",
+          "label": "观察 RTT 1.5 秒",
+          "status": "passed",
+          "started_ms": 752,
+          "duration_ms": 1500,
+          "detail": {
+            "source": "rtt",
+            "channel": null,
+            "duration_ms": 1500,
+            "lines": 1
+          }
+        }
+      ],
+      "transcript": [
+        {
+          "t_ms": 652,
+          "source": "uart",
+          "channel": null,
+          "text": "[UART] Demo boot 3",
+          "partial": false
+        },
+        {
+          "t_ms": 688,
+          "source": "rtt",
+          "channel": 0,
+          "text": "[INF] Demo boot 3; RTT ready",
+          "partial": false
+        },
+        {
+          "t_ms": 713,
+          "source": "uart",
+          "channel": null,
+          "text": "selftest: 3 passed, 0 failed",
+          "partial": false
+        },
+        {
+          "t_ms": 752,
+          "source": "rtt",
+          "channel": 0,
+          "text": "[ECHO] ping",
+          "partial": false
+        },
+        {
+          "t_ms": 1689,
+          "source": "rtt",
+          "channel": 1,
+          "text": "[DBG] heartbeat",
+          "partial": false
+        }
+      ],
+      "transcript_dropped": 0,
+      "snapshot": null,
+      "files": {
+        "report": "C:/DAPLinkTools/reports/flow-20261222-101500-c2b7e15a.json",
+        "logs": [
+          "C:/DAPLinkTools/reports/rtt-20261222-101500-3f9a1c2e.log",
+          "C:/DAPLinkTools/reports/serial-SIM-UART0-20261222-101500-8d2e4b61.log"
+        ]
+      }
+    },
+    "report_failed": {
+      "format": "daplink-tools/flow-report",
+      "version": 1,
+      "run_id": "c2b7e15a90d44f6b8c0e3a7d5f219b64",
+      "result": "failed",
+      "reason": {
+        "code": "FLOW_FAIL_MATCHED",
+        "step": 4,
+        "message": "失败条件满足：selftest: 2 passed, 1 failed"
+      },
+      "started_at": "2026-12-22T02:15:00.214+00:00",
+      "finished_at": "2026-12-22T02:15:01.004+00:00",
+      "duration_ms": 790,
+      "flow": {
+        "name": "自检失败（模拟）",
+        "steps": 8,
+        "sha256": "17b251c5f424eb53be44e409b5b3bef040a5e9ff112777f14713f7e16bc34896",
+        "definition": {
+          "format": "daplink-tools/flow",
+          "version": 1,
+          "name": "自检失败（模拟）",
+          "sources": {
+            "rtt": {
+              "kind": "rtt"
+            },
+            "uart": {
+              "kind": "serial",
+              "port": "probe",
+              "baudrate": 115200
+            }
+          },
+          "fail": [
+            {
+              "regex": "HardFault|ASSERTION FAIL"
+            }
+          ],
+          "steps": [
+            {
+              "type": "program",
+              "files": [
+                {
+                  "path": "examples/sample-firmware/sample.elf"
+                }
+              ]
+            },
+            {
+              "type": "wait",
+              "source": "rtt",
+              "channel": 0,
+              "match": {
+                "contains": "RTT ready"
+              },
+              "timeout_ms": 10000
+            },
+            {
+              "type": "wait",
+              "source": "uart",
+              "match": {
+                "regex": "^\\[UART\\] Demo boot (\\d+)$"
+              },
+              "timeout_ms": 2000
+            },
+            {
+              "type": "send",
+              "source": "uart",
+              "text": "selftest fail\r\n"
+            },
+            {
+              "type": "wait",
+              "source": "uart",
+              "match": {
+                "regex": "^selftest: (\\d+) passed, 0 failed$"
+              },
+              "fail": [
+                {
+                  "regex": "[1-9]\\d* failed"
+                }
+              ],
+              "timeout_ms": 2000
+            },
+            {
+              "type": "send",
+              "source": "rtt",
+              "channel": 0,
+              "text": "ping\n"
+            },
+            {
+              "type": "wait",
+              "source": "rtt",
+              "channel": 0,
+              "match": {
+                "contains": "[ECHO] ping"
+              },
+              "timeout_ms": 2000
+            },
+            {
+              "type": "observe",
+              "source": "rtt",
+              "duration_ms": 1500,
+              "fail": [
+                {
+                  "contains": "[ERR]"
+                }
+              ]
+            }
+          ],
+          "on_failure": {
+            "snapshot": true
+          },
+          "timeout_ms": 60000
+        }
+      },
+      "environment": {
+        "tool_version": "0.1.0",
+        "backend": "DEMO · 不访问硬件",
+        "backend_id": "pyocd",
+        "probe": {
+          "backend": "pyocd",
+          "probe_type": "cmsisdap",
+          "probe_id": "DEMO-CMSIS-DAP-001"
+        },
+        "target": "nRF54L15 (模拟)",
+        "frequency": 10000000,
+        "connect_mode": "attach",
+        "reset_type": "default"
+      },
+      "sources": {
+        "rtt": {
+          "kind": "rtt",
+          "started_by_flow": true,
+          "address": 536936448,
+          "config": {
+            "address": null,
+            "elf": "",
+            "scan_start": null,
+            "scan_size": null,
+            "up_channels": null,
+            "search_timeout_ms": 10000,
+            "poll_interval_ms": 20,
+            "encoding": "utf-8"
+          },
+          "record_files": [
+            "C:/DAPLinkTools/reports/rtt-20261222-101500-3f9a1c2e.log"
+          ]
+        },
+        "uart": {
+          "kind": "serial",
+          "opened_by_flow": true,
+          "port": "SIM-UART0",
+          "port_from": "probe",
+          "config": {
+            "baudrate": 115200,
+            "bytesize": 8,
+            "parity": "none",
+            "stopbits": 1,
+            "flow_control": "none",
+            "dtr": true,
+            "rts": true,
+            "encoding": "utf-8",
+            "newline": "lf"
+          },
+          "device": {
+            "description": "模拟串口 · 不访问硬件",
+            "kind": "simulated",
+            "serial_number": "DEMO-CMSIS-DAP-001"
+          },
+          "record_files": [
+            "C:/DAPLinkTools/reports/serial-SIM-UART0-20261222-101500-8d2e4b61.log"
+          ]
+        }
+      },
+      "steps": [
+        {
+          "index": 0,
+          "type": "program",
+          "label": "烧录 sample.elf",
+          "status": "passed",
+          "started_ms": 35,
+          "duration_ms": 612,
+          "detail": {
+            "files": [
+              {
+                "path": "examples/sample-firmware/sample.elf",
+                "resolved": "E:/source/daplink_tools/examples/sample-firmware/sample.elf",
+                "size": 14132,
+                "sha256": "d9e9a6fe3b9b0ff13380d323b974e2a90f5ddf0f01695432b98f1f92122569c8"
+              }
+            ],
+            "bytes": 236,
+            "verified": true,
+            "run_after": true,
+            "state": "RUNNING"
+          }
+        },
+        {
+          "index": 1,
+          "type": "wait",
+          "label": "等待 RTT 0：RTT ready",
+          "status": "passed",
+          "started_ms": 647,
+          "duration_ms": 41,
+          "detail": {
+            "source": "rtt",
+            "channel": 0,
+            "condition": {
+              "contains": "RTT ready"
+            },
+            "timeout_ms": 10000,
+            "matched": {
+              "t_ms": 688,
+              "offset_ms": 41,
+              "channel": 0,
+              "line": "[INF] Demo boot 3; RTT ready",
+              "groups": [],
+              "partial": false
+            }
+          }
+        },
+        {
+          "index": 2,
+          "type": "wait",
+          "label": "等待 uart：^\\[UART\\] Demo boot (\\d+)$",
+          "status": "passed",
+          "started_ms": 688,
+          "duration_ms": 0,
+          "detail": {
+            "source": "uart",
+            "condition": {
+              "regex": "^\\[UART\\] Demo boot (\\d+)$"
+            },
+            "timeout_ms": 2000,
+            "matched": {
+              "t_ms": 652,
+              "offset_ms": -36,
+              "channel": null,
+              "line": "[UART] Demo boot 3",
+              "groups": [
+                "3"
+              ],
+              "partial": false
+            }
+          }
+        },
+        {
+          "index": 3,
+          "type": "send",
+          "label": "发送到 uart：selftest fail\\r\\n",
+          "status": "passed",
+          "started_ms": 688,
+          "duration_ms": 2,
+          "detail": {
+            "source": "uart",
+            "bytes": 15,
+            "text": "selftest fail\\r\\n",
+            "complete": true
+          }
+        },
+        {
+          "index": 4,
+          "type": "wait",
+          "label": "等待 uart：^selftest: (\\d+) passed, 0 failed$",
+          "status": "failed",
+          "started_ms": 690,
+          "duration_ms": 24,
+          "detail": {
+            "source": "uart",
+            "condition": {
+              "regex": "^selftest: (\\d+) passed, 0 failed$"
+            },
+            "timeout_ms": 2000,
+            "failed_by": {
+              "condition": {
+                "regex": "[1-9]\\d* failed"
+              },
+              "from": "step",
+              "source": "uart",
+              "index": 0,
+              "t_ms": 714,
+              "channel": null,
+              "line": "selftest: 2 passed, 1 failed",
+              "partial": false
+            }
+          }
+        },
+        {
+          "index": 5,
+          "type": "send",
+          "label": "发送到 RTT 0：ping\\n",
+          "status": "skipped"
+        },
+        {
+          "index": 6,
+          "type": "wait",
+          "label": "等待 RTT 0：[ECHO] ping",
+          "status": "skipped"
+        },
+        {
+          "index": 7,
+          "type": "observe",
+          "label": "观察 RTT 1.5 秒",
+          "status": "skipped"
+        }
+      ],
+      "transcript": [
+        {
+          "t_ms": 652,
+          "source": "uart",
+          "channel": null,
+          "text": "[UART] Demo boot 3",
+          "partial": false
+        },
+        {
+          "t_ms": 688,
+          "source": "rtt",
+          "channel": 0,
+          "text": "[INF] Demo boot 3; RTT ready",
+          "partial": false
+        },
+        {
+          "t_ms": 714,
+          "source": "uart",
+          "channel": null,
+          "text": "selftest: 2 passed, 1 failed",
+          "partial": false
+        }
+      ],
+      "transcript_dropped": 0,
+      "snapshot": {
+        "path": "C:/DAPLinkTools/reports/flow-20261222-101500-c2b7e15a.snapshot.json",
+        "error": null,
+        "kept_halted": false
+      },
+      "files": {
+        "report": "C:/DAPLinkTools/reports/flow-20261222-101500-c2b7e15a.json",
+        "logs": [
+          "C:/DAPLinkTools/reports/rtt-20261222-101500-3f9a1c2e.log",
+          "C:/DAPLinkTools/reports/serial-SIM-UART0-20261222-101500-8d2e4b61.log"
+        ]
+      }
+    }
+  },
+  "errors": [
+    {
+      "event": "error",
+      "command": "flow_run",
+      "code": "FLOW_INVALID",
+      "message": "流程无效：steps[2].source：没有名为 console 的来源",
+      "details": {
+        "path": "steps[2].source",
+        "message": "没有名为 console 的来源"
+      }
+    },
+    {
+      "event": "error",
+      "command": "flow_run",
+      "code": "FLOW_REPORT_FAILED",
+      "message": "报告目录不可写：Z:/reports",
+      "details": {
+        "path": "Z:/reports"
+      }
+    },
+    {
+      "event": "error",
+      "command": "flow_run",
+      "code": "TARGET_OWNED_BY_GDB",
+      "message": "GDB 服务正在使用目标，请先停止 GDB 服务",
+      "details": {
+        "command": "flow_run"
+      }
+    }
+  ],
+  "cli": {
+    "run": "daplink-flow run boot-check.json --demo --probe DEMO-CMSIS-DAP-001 --report-dir C:/DAPLinkTools/reports",
+    "exit_codes": {
+      "passed": 0,
+      "failed": 1,
+      "error": 2,
+      "cancelled": 130
+    }
+  }
+}

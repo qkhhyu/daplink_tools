@@ -6,6 +6,8 @@ CMSIS-DAP probes. Both become ``Probe`` records here.
 
 A connection is identified by ``(backend, probe_type, probe_id)``. The opaque ``key`` of a probe only
 tracks the selection in the list; connection settings are never derived from it or from display text.
+A probe found by one backend's driver may be connected through another one it lists in ``backends``
+(OpenOCD for a CMSIS-DAP, docs/debug-api.md#身份与发现); the backend is then chosen in the settings.
 """
 
 from __future__ import annotations
@@ -24,6 +26,8 @@ from daplink_tools.core.probes import (
 )
 
 Identity = tuple[str, str, str]  # (backend, probe_type, probe_id)
+OPENOCD = "openocd"
+BACKEND_NAMES = {"pyocd": "pyOCD", "openocd": "OpenOCD"}
 DRIVER_STATES = {
     "missing_dependency": "未安装",
     "load_failed": "加载失败",
@@ -44,10 +48,15 @@ class Probe:
     message: str = ""
     transport: tuple[str, ...] | None = None
     simulated: bool = False
+    backends: tuple[str, ...] = ()  # The backends that can connect it; empty means only ``backend``.
+    held_by: str = ""  # "openocd" while the worker's own OpenOCD has it open.
 
     @property
     def identity(self) -> Identity:
         return self.backend, self.probe_type, self.serial
+
+    def offers(self, backend: str) -> bool:
+        return backend == self.backend or backend in self.backends
 
     @property
     def type_name(self) -> str:
@@ -59,15 +68,23 @@ class Driver:
     probe_type: str
     state: str
     message: str = ""
+    backend: str = DEFAULT_BACKEND
+    version: str = ""
+    executable: str = ""
+    simulated: bool = False
 
     @property
     def available(self) -> bool:
         return self.state == "available"
 
+    @property
+    def name(self) -> str:
+        return BACKEND_NAMES[OPENOCD] if self.backend == OPENOCD else type_name(self.probe_type)
+
     def text(self) -> str:
         """For instance "J-Link 未安装：未找到 J-Link 软件库…"."""
         state = DRIVER_STATES.get(self.state, "不可用")
-        return f"{type_name(self.probe_type)} {state}" + (f"：{self.message}" if self.message else "")
+        return f"{self.name} {state}" + (f"：{self.message}" if self.message else "")
 
 
 @dataclass(frozen=True)
@@ -78,19 +95,47 @@ class Discovery:
     targets: tuple[str, ...] = ()
 
     def find(self, identity: Identity | None) -> Probe | None:
-        return next((probe for probe in self.probes if probe.identity == identity), None)
+        """The probe of a connection: the same type and serial number, offered to that backend."""
+        exact = next((probe for probe in self.probes if probe.identity == identity), None)
+        if exact is not None or identity is None:
+            return exact
+        backend, probe_type, serial = identity
+        return next(
+            (
+                probe
+                for probe in self.probes
+                if probe.probe_type == probe_type and probe.serial == serial and probe.offers(backend)
+            ),
+            None,
+        )
 
     def by_key(self, key: str | None) -> Probe | None:
         return next((probe for probe in self.probes if probe.key == key), None)
 
     def driver(self, probe_type: str) -> Driver | None:
-        return next((driver for driver in self.drivers if driver.probe_type == probe_type), None)
+        """The probe driver of a type (OpenOCD's entry is not one: see ``openocd``)."""
+        return next(
+            (
+                driver
+                for driver in self.drivers
+                if driver.probe_type == probe_type and driver.backend != OPENOCD
+            ),
+            None,
+        )
+
+    @property
+    def openocd(self) -> Driver | None:
+        """OpenOCD's entry: whether the program was found and which version; None from an older worker."""
+        return next((driver for driver in self.drivers if driver.backend == OPENOCD), None)
 
     def problems(self) -> list[Driver]:
-        return [driver for driver in self.drivers if not driver.available]
+        """Probe drivers that do not work. OpenOCD's state is shown where the backend is chosen."""
+        return [driver for driver in self.drivers if not driver.available and driver.backend != OPENOCD]
 
     def supports(self, identity: Identity) -> bool:
         backend, probe_type, _ = identity
+        if backend == OPENOCD:
+            return self.openocd is not None and probe_type == "cmsisdap"
         return backend in BACKENDS and probe_type in PROBE_TYPES and (self.typed or probe_type == "cmsisdap")
 
     def summary(self) -> str:
@@ -123,6 +168,8 @@ def _typed_probe(item) -> Probe | None:
     if backend not in BACKENDS or probe_type not in PROBE_TYPES:
         connectable, message = False, message or f"本版本不支持 {type_name(probe_type)} 探针"
     transport = item.get("transport_capabilities")
+    backends = item.get("backends")
+    held_by = item.get("held_by")
     return Probe(
         key,
         backend,
@@ -137,6 +184,25 @@ def _typed_probe(item) -> Probe | None:
         if isinstance(transport, list)
         else None,
         item.get("simulated") is True,
+        tuple(value for value in backends if value in BACKENDS) if isinstance(backends, list) else (),
+        held_by if isinstance(held_by, str) else "",
+    )
+
+
+def _driver(item) -> Driver | None:
+    if not isinstance(item, dict) or not isinstance(item.get("probe_type"), str):
+        return None
+    if not isinstance(item.get("state"), str):
+        return None
+    backend = item.get("backend")
+    return Driver(
+        item["probe_type"],
+        item["state"],
+        _text(item.get("message")),
+        backend if isinstance(backend, str) and backend else DEFAULT_BACKEND,
+        _text(item.get("version")),
+        _text(item.get("executable")),
+        item.get("simulated") is True,
     )
 
 
@@ -148,13 +214,7 @@ def parse_discovery(data) -> Discovery:
     schema = data.get("probe_schema")
     if isinstance(schema, int) and not isinstance(schema, bool) and schema >= 2:
         probes = [probe for probe in map(_typed_probe, entries) if probe is not None]
-        drivers = [
-            Driver(item["probe_type"], item["state"], _text(item.get("message")))
-            for item in data.get("drivers") or ()
-            if isinstance(item, dict)
-            and isinstance(item.get("probe_type"), str)
-            and isinstance(item.get("state"), str)
-        ]
+        drivers = [driver for driver in map(_driver, data.get("drivers") or ()) if driver is not None]
         keys: set[str] = set()  # A worker bug must not make two entries share one selection key.
         unique = [probe for probe in probes if not (probe.key in keys or keys.add(probe.key))]
         return Discovery(True, tuple(unique), tuple(drivers), targets)
@@ -190,7 +250,7 @@ def identity_of(data) -> Identity | None:
 
 def identity_text(identity: Identity) -> str:
     backend, probe_type, serial = identity
-    prefix = "" if backend == DEFAULT_BACKEND else f"{backend} · "
+    prefix = "" if backend == DEFAULT_BACKEND else f"{BACKEND_NAMES.get(backend, backend)} · "
     return f"{prefix}{type_name(probe_type)} {serial}"
 
 
@@ -201,6 +261,15 @@ def unavailable_reason(identity: Identity, discovery: Discovery) -> str:
         return f"本版本不支持 {backend} 后端。"
     if probe_type not in PROBE_TYPES:
         return f"本版本不支持 {type_name(probe_type)} 探针。"
+    if backend == OPENOCD:
+        if probe_type != "cmsisdap":
+            return f"OpenOCD 后端只支持 CMSIS-DAP 探针，不能连接 {type_name(probe_type)}；请改用 pyOCD 后端。"
+        openocd = discovery.openocd
+        if openocd is None:
+            return "当前后端不提供 OpenOCD。请更新或重启后端。"
+        if not openocd.available:
+            return openocd.text()
+        return ""
     if not discovery.typed and probe_type != "cmsisdap":
         return f"当前后端只支持 CMSIS-DAP，不能连接 {type_name(probe_type)}。请更新或重启后端。"
     driver = discovery.driver(probe_type)
@@ -223,11 +292,18 @@ def connect_request(probe: Probe, settings: dict, discovery: Discovery) -> dict:
     """
     if not probe.connectable:
         raise ToolError(refusal(probe))
-    if not discovery.supports(probe.identity):
-        raise ToolError(unavailable_reason(probe.identity, discovery) or f"不能连接 {probe.type_name} 探针。")
+    backend = settings.get("backend") if isinstance(settings.get("backend"), str) else probe.backend
+    identity = (backend or probe.backend, probe.probe_type, probe.serial)
+    reason = unavailable_reason(identity, discovery)
+    if not discovery.supports(identity) or (backend == OPENOCD and reason) or not probe.offers(identity[0]):
+        raise ToolError(
+            reason or f"不能通过 {BACKEND_NAMES.get(identity[0], identity[0])} 连接 {probe.type_name} 探针。"
+        )
     request = {**settings, "probe_id": probe.serial}
+    if identity[0] != OPENOCD:
+        request.pop(OPENOCD, None)
     if discovery.typed:
-        request.update(backend=probe.backend, probe_type=probe.probe_type)
+        request.update(backend=identity[0], probe_type=probe.probe_type)
     else:
         request.pop("backend", None)
         request.pop("probe_type", None)
