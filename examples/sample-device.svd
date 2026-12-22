@@ -1,0 +1,352 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Sample SVD for docs/fault-api.md. A made-up device whose few peripherals use the SVD features the
+  register viewer must handle: derivedFrom on peripherals and registers, register and cluster arrays
+  (dim), clusters, bitOffset/bitWidth, lsb/msb and bitRange fields, enumerated values with a default,
+  inherited size/access/reset value, a 16-bit and an 8-bit register, write-only registers, and a
+  register whose read has a side effect (readAction).
+-->
+<device schemaVersion="1.3" xmlns:xs="http://www.w3.org/2001/XMLSchema-instance" xs:noNamespaceSchemaLocation="CMSIS-SVD.xsd">
+  <vendor>Example</vendor>
+  <name>SAMPLE_DEVICE</name>
+  <version>1.0</version>
+  <description>Sample device for the register viewer</description>
+  <cpu>
+    <name>CM33</name>
+    <revision>r0p4</revision>
+    <endian>little</endian>
+    <mpuPresent>true</mpuPresent>
+    <fpuPresent>true</fpuPresent>
+    <nvicPrioBits>3</nvicPrioBits>
+    <vendorSystickConfig>false</vendorSystickConfig>
+  </cpu>
+  <addressUnitBits>8</addressUnitBits>
+  <width>32</width>
+  <size>32</size>
+  <access>read-write</access>
+  <resetValue>0x00000000</resetValue>
+  <resetMask>0xFFFFFFFF</resetMask>
+  <peripherals>
+    <peripheral>
+      <name>FICR</name>
+      <description>Factory information</description>
+      <baseAddress>0x00FFC000</baseAddress>
+      <access>read-only</access>
+      <addressBlock>
+        <offset>0</offset>
+        <size>0x1000</size>
+        <usage>registers</usage>
+      </addressBlock>
+      <registers>
+        <register>
+          <dim>2</dim>
+          <dimIncrement>4</dimIncrement>
+          <name>DEVICEID[%s]</name>
+          <description>Device identifier, word %s</description>
+          <addressOffset>0x304</addressOffset>
+          <resetValue>0xFFFFFFFF</resetValue>
+        </register>
+        <register>
+          <name>PART</name>
+          <description>Part code</description>
+          <addressOffset>0x31C</addressOffset>
+          <resetValue>0x00054B15</resetValue>
+          <fields>
+            <field>
+              <name>PART</name>
+              <bitRange>[31:0]</bitRange>
+              <enumeratedValues>
+                <enumeratedValue>
+                  <name>N54L15</name>
+                  <value>0x00054B15</value>
+                </enumeratedValue>
+                <enumeratedValue>
+                  <name>Unspecified</name>
+                  <isDefault>true</isDefault>
+                </enumeratedValue>
+              </enumeratedValues>
+            </field>
+          </fields>
+        </register>
+      </registers>
+    </peripheral>
+    <peripheral>
+      <name>TIMER0</name>
+      <description>Timer or counter</description>
+      <groupName>TIMER</groupName>
+      <baseAddress>0x40010000</baseAddress>
+      <addressBlock>
+        <offset>0</offset>
+        <size>0x1000</size>
+        <usage>registers</usage>
+      </addressBlock>
+      <interrupt>
+        <name>TIMER0</name>
+        <value>8</value>
+      </interrupt>
+      <registers>
+        <register>
+          <name>TASKS_START</name>
+          <description>Start the timer</description>
+          <addressOffset>0x000</addressOffset>
+          <access>write-only</access>
+          <fields>
+            <field>
+              <name>TASKS_START</name>
+              <bitOffset>0</bitOffset>
+              <bitWidth>1</bitWidth>
+              <enumeratedValues>
+                <enumeratedValue>
+                  <name>Trigger</name>
+                  <value>1</value>
+                </enumeratedValue>
+              </enumeratedValues>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <dim>4</dim>
+          <dimIncrement>4</dimIncrement>
+          <name>EVENTS_COMPARE[%s]</name>
+          <description>Compare event on CC[%s] match</description>
+          <addressOffset>0x140</addressOffset>
+          <fields>
+            <field>
+              <name>EVENTS_COMPARE</name>
+              <lsb>0</lsb>
+              <msb>0</msb>
+              <enumeratedValues>
+                <enumeratedValue>
+                  <name>NotGenerated</name>
+                  <value>0</value>
+                </enumeratedValue>
+                <enumeratedValue>
+                  <name>Generated</name>
+                  <value>1</value>
+                </enumeratedValue>
+              </enumeratedValues>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>STATUS</name>
+          <description>Running state</description>
+          <addressOffset>0x400</addressOffset>
+          <size>16</size>
+          <access>read-only</access>
+          <fields>
+            <field>
+              <name>RUNNING</name>
+              <bitOffset>0</bitOffset>
+              <bitWidth>1</bitWidth>
+            </field>
+            <field>
+              <name>OVERFLOWS</name>
+              <bitOffset>8</bitOffset>
+              <bitWidth>8</bitWidth>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>MODE</name>
+          <description>Timer mode</description>
+          <addressOffset>0x504</addressOffset>
+          <fields>
+            <field>
+              <name>MODE</name>
+              <bitRange>[1:0]</bitRange>
+              <enumeratedValues>
+                <enumeratedValue>
+                  <name>Timer</name>
+                  <value>0</value>
+                </enumeratedValue>
+                <enumeratedValue>
+                  <name>Counter</name>
+                  <value>1</value>
+                </enumeratedValue>
+                <enumeratedValue>
+                  <name>LowPowerCounter</name>
+                  <value>2</value>
+                </enumeratedValue>
+              </enumeratedValues>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>BITMODE</name>
+          <description>Bit width of the counter</description>
+          <addressOffset>0x508</addressOffset>
+          <fields>
+            <field>
+              <name>BITMODE</name>
+              <lsb>0</lsb>
+              <msb>1</msb>
+              <enumeratedValues>
+                <enumeratedValue>
+                  <name>16Bit</name>
+                  <value>0</value>
+                </enumeratedValue>
+                <enumeratedValue>
+                  <name>08Bit</name>
+                  <value>1</value>
+                </enumeratedValue>
+                <enumeratedValue>
+                  <name>24Bit</name>
+                  <value>2</value>
+                </enumeratedValue>
+                <enumeratedValue>
+                  <name>32Bit</name>
+                  <value>3</value>
+                </enumeratedValue>
+              </enumeratedValues>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>PRESCALER</name>
+          <description>Prescaler: f = 16 MHz / 2^PRESCALER</description>
+          <addressOffset>0x510</addressOffset>
+          <resetValue>0x00000004</resetValue>
+          <fields>
+            <field>
+              <name>PRESCALER</name>
+              <bitOffset>0</bitOffset>
+              <bitWidth>4</bitWidth>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <dim>4</dim>
+          <dimIncrement>4</dimIncrement>
+          <name>CC[%s]</name>
+          <description>Capture/compare value %s</description>
+          <addressOffset>0x540</addressOffset>
+        </register>
+      </registers>
+    </peripheral>
+    <peripheral derivedFrom="TIMER0">
+      <name>TIMER1</name>
+      <baseAddress>0x40011000</baseAddress>
+      <interrupt>
+        <name>TIMER1</name>
+        <value>9</value>
+      </interrupt>
+    </peripheral>
+    <peripheral>
+      <name>UART0</name>
+      <description>Serial port with a receive FIFO</description>
+      <baseAddress>0x40020000</baseAddress>
+      <addressBlock>
+        <offset>0</offset>
+        <size>0x1000</size>
+        <usage>registers</usage>
+      </addressBlock>
+      <registers>
+        <register>
+          <name>ERRORSRC</name>
+          <description>Error source; write 1 to clear a bit</description>
+          <addressOffset>0x480</addressOffset>
+          <modifiedWriteValues>oneToClear</modifiedWriteValues>
+          <fields>
+            <field>
+              <name>OVERRUN</name>
+              <bitRange>[0:0]</bitRange>
+            </field>
+            <field>
+              <name>PARITY</name>
+              <bitRange>[1:1]</bitRange>
+            </field>
+            <field>
+              <name>FRAMING</name>
+              <bitRange>[2:2]</bitRange>
+            </field>
+          </fields>
+        </register>
+        <cluster>
+          <name>PSEL</name>
+          <description>Pin selection</description>
+          <addressOffset>0x500</addressOffset>
+          <register>
+            <name>TXD</name>
+            <description>Pin for TXD</description>
+            <addressOffset>0x0</addressOffset>
+            <resetValue>0xFFFFFFFF</resetValue>
+            <fields>
+              <field>
+                <name>PIN</name>
+                <bitRange>[4:0]</bitRange>
+              </field>
+              <field>
+                <name>PORT</name>
+                <bitRange>[6:5]</bitRange>
+              </field>
+              <field>
+                <name>CONNECT</name>
+                <bitRange>[31:31]</bitRange>
+                <enumeratedValues>
+                  <enumeratedValue>
+                    <name>Connected</name>
+                    <value>0</value>
+                  </enumeratedValue>
+                  <enumeratedValue>
+                    <name>Disconnected</name>
+                    <value>1</value>
+                  </enumeratedValue>
+                </enumeratedValues>
+              </field>
+            </fields>
+          </register>
+          <register derivedFrom="TXD">
+            <name>RXD</name>
+            <description>Pin for RXD</description>
+            <addressOffset>0x4</addressOffset>
+          </register>
+        </cluster>
+        <register>
+          <name>RXDATA</name>
+          <description>Received byte; reading it removes the byte from the FIFO</description>
+          <addressOffset>0x518</addressOffset>
+          <size>8</size>
+          <access>read-only</access>
+          <readAction>clear</readAction>
+        </register>
+      </registers>
+    </peripheral>
+    <peripheral>
+      <name>PWM0</name>
+      <description>Pulse width modulation with two sequences</description>
+      <baseAddress>0x40030000</baseAddress>
+      <addressBlock>
+        <offset>0</offset>
+        <size>0x1000</size>
+        <usage>registers</usage>
+      </addressBlock>
+      <registers>
+        <cluster>
+          <dim>2</dim>
+          <dimIncrement>0x20</dimIncrement>
+          <name>SEQ[%s]</name>
+          <description>Sequence %s</description>
+          <addressOffset>0x520</addressOffset>
+          <register>
+            <name>PTR</name>
+            <description>Address of the sequence in RAM</description>
+            <addressOffset>0x0</addressOffset>
+          </register>
+          <register>
+            <name>CNT</name>
+            <description>Number of values in the sequence</description>
+            <addressOffset>0x4</addressOffset>
+            <fields>
+              <field>
+                <name>CNT</name>
+                <bitOffset>0</bitOffset>
+                <bitWidth>15</bitWidth>
+              </field>
+            </fields>
+          </register>
+        </cluster>
+      </registers>
+    </peripheral>
+  </peripherals>
+</device>

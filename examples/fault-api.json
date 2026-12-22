@@ -1,0 +1,1348 @@
+{
+  "description": "docs/fault-api.md 的样例。代码地址、指令、行号和 CFI 取自 examples/sample-firmware/sample.elf；寄存器和栈按这些代码构造（每个保存的 LR 都是真实 BL 的返回地址），预期的回溯已按 ELF 的 CFI 核对。数值一律为十进制整数。report 只列测试要比较的字段，文字说明由实现生成。",
+  "status": "draft",
+  "firmware": {
+    "path": "examples/sample-firmware/sample.elf",
+    "size": 14132,
+    "sha256": "d9e9a6fe3b9b0ff13380d323b974e2a90f5ddf0f01695432b98f1f92122569c8"
+  },
+  "scb": {
+    "cpuid": 3758157056,
+    "icsr": 3758157060,
+    "vtor": 3758157064,
+    "aircr": 3758157068,
+    "ccr": 3758157076,
+    "shcsr": 3758157092,
+    "cfsr": 3758157096,
+    "hfsr": 3758157100,
+    "dfsr": 3758157104,
+    "mmfar": 3758157108,
+    "bfar": 3758157112,
+    "afsr": 3758157116,
+    "sfsr": 3758157284,
+    "sfar": 3758157288,
+    "dhcsr": 3758157296,
+    "demcr": 3758157308,
+    "fpccr": 3758157620
+  },
+  "core_snapshot": {
+    "request": {"halt": true, "keep_halted": false, "stack_bytes": 256, "code_bytes": 32},
+    "scenarios": {
+      "usage_fault": {
+        "description": "UsageFault 已使能，scale() 中 sdiv 的除数为 0（CCR.DIV_0_TRP=1）；线程使用 MSP；调试器在 UsageFault_Handler 的死循环里暂停了 CPU，读完后恢复运行",
+        "snapshot": {
+          "format": "daplink-tools/core-snapshot",
+          "version": 1,
+          "time": "2026-12-21T10:15:02.418+08:00",
+          "target": "nrf54l",
+          "probe": {"backend": "pyocd", "probe_type": "cmsisdap", "probe_id": "DEMO-CMSIS-DAP-001"},
+          "request": {"halt": true, "keep_halted": false, "stack_bytes": 256, "code_bytes": 32},
+          "core": {"name": "Cortex-M33", "architecture": "ARMv8-M Mainline", "security_extension": true, "fpu": true},
+          "state_before": "RUNNING",
+          "halted": true,
+          "state_after": "RUNNING",
+          "security_state": "secure",
+          "registers": {
+            "r0": 344,
+            "r1": 0,
+            "r2": 0,
+            "r3": 536871024,
+            "r4": 536870920,
+            "r5": 8,
+            "r6": 0,
+            "r7": 0,
+            "r8": 0,
+            "r9": 0,
+            "r10": 0,
+            "r11": 0,
+            "r12": 0,
+            "sp": 537132976,
+            "lr": 4294967289,
+            "pc": 82,
+            "xpsr": 16777222,
+            "msp": 537132976,
+            "psp": 0,
+            "control": 0,
+            "primask": 0,
+            "basepri": 0,
+            "faultmask": 0,
+            "msp_s": 537132976,
+            "psp_s": 0,
+            "msp_ns": 0,
+            "psp_ns": 0,
+            "msplim_s": 0,
+            "psplim_s": 0
+          },
+          "unreadable": {},
+          "system": {
+            "cpuid": 1091555860,
+            "icsr": 2054,
+            "vtor": 0,
+            "aircr": 4194631680,
+            "ccr": 529,
+            "shcsr": 983048,
+            "cfsr": 33554432,
+            "hfsr": 0,
+            "dfsr": 1,
+            "mmfar": 0,
+            "bfar": 0,
+            "afsr": 0,
+            "sfsr": 0,
+            "sfar": 0,
+            "dhcsr": 1245187,
+            "demcr": 16777216,
+            "fpccr": 3221225472
+          },
+          "system_ns": {"vtor": 0, "ccr": 513, "shcsr": 0, "cfsr": 0, "mmfar": 0},
+          "memory": [
+            {
+              "role": "stack",
+              "register": "msp",
+              "address": 537132976,
+              "length": 80,
+              "data": "WAEAAAAAAAAAAAAAcAAAIAAAAABtAAAAQAAAAAAAAAEIAAAAcAAAIAAAACCnAAAAAAAAAAAAAAAAAAAA3wAAAAAAAADtAAAAAAAAAP////8="
+            },
+            {
+              "role": "code",
+              "address": 64,
+              "length": 32,
+              "data": "kPvx8HBHAGhwR/7n/uf+5/7n/uf+5/7nOLUERgZLHWg="
+            },
+            {
+              "role": "vectors",
+              "address": 0,
+              "length": 64,
+              "data": "AAAEIOcAAABLAAAATQAAAE8AAABRAAAAUwAAAFUAAAAAAAAAAAAAAAAAAABXAAAAVwAAAAAAAABXAAAAVwAAAA=="
+            }
+          ],
+          "skipped": [{"role": "stack", "register": "psp", "address": 0, "reason": "not_in_ram"}]
+        },
+        "report": {
+          "kind": "fault",
+          "exception": {"number": 6, "name": "UsageFault", "escalated": false},
+          "faults": [{"register": "CFSR", "value": 33554432, "bits": ["UFSR.DIVBYZERO"]}],
+          "fault_addresses": [],
+          "frame": {
+            "stack": "MSP",
+            "security": "secure",
+            "type": "basic",
+            "exc_return": 4294967289,
+            "address": 537132976,
+            "additional_state": false,
+            "padding": false,
+            "sp_before": 537133008,
+            "registers": {"r0": 344, "r1": 0, "r2": 0, "r3": 536871024, "r12": 0, "lr": 109, "pc": 64, "xpsr": 16777216}
+          },
+          "location": {"address": 64, "function": "scale", "offset": 0, "file": "sample.c", "line": 73},
+          "instruction": {"address": 64, "bytes": "90fbf1f0", "text": "sdiv r0, r0, r1"},
+          "backtrace": {
+            "frames": [
+              {
+                "index": 0,
+                "kind": "function",
+                "pc": 82,
+                "function": "UsageFault_Handler",
+                "offset": 0,
+                "file": "sample.c",
+                "line": 147,
+                "basis": {"kind": "current_pc"}
+              },
+              {
+                "index": 1,
+                "kind": "exception",
+                "exception": "UsageFault",
+                "exc_return": 4294967289,
+                "stack": "MSP",
+                "security": "secure",
+                "type": "basic",
+                "address": 537132976,
+                "additional_state": false,
+                "padding": false,
+                "basis": {"kind": "exc_return", "from": "UsageFault_Handler", "frame_at": "cfa"}
+              },
+              {
+                "index": 2,
+                "kind": "function",
+                "pc": 64,
+                "function": "scale",
+                "offset": 0,
+                "file": "sample.c",
+                "line": 73,
+                "basis": {"kind": "exception_frame"}
+              },
+              {
+                "index": 3,
+                "kind": "function",
+                "pc": 108,
+                "function": "sensor_update",
+                "offset": 20,
+                "file": "sample.c",
+                "line": 87,
+                "basis": {
+                  "kind": "cfi",
+                  "from": "scale",
+                  "cfa": {"register": "sp", "offset": 0},
+                  "return_address": {"register": "lr"}
+                }
+              },
+              {
+                "index": 4,
+                "kind": "function",
+                "pc": 166,
+                "function": "app_step",
+                "offset": 42,
+                "file": "sample.c",
+                "line": 99,
+                "basis": {
+                  "kind": "cfi",
+                  "from": "sensor_update",
+                  "cfa": {"register": "sp", "offset": 16},
+                  "return_address": {"saved_at": 537133020}
+                }
+              },
+              {
+                "index": 5,
+                "kind": "function",
+                "pc": 222,
+                "function": "main",
+                "offset": 10,
+                "file": "sample.c",
+                "line": 110,
+                "basis": {
+                  "kind": "cfi",
+                  "from": "app_step",
+                  "cfa": {"register": "sp", "offset": 16},
+                  "return_address": {"saved_at": 537133036}
+                }
+              },
+              {
+                "index": 6,
+                "kind": "function",
+                "pc": 236,
+                "function": "Reset_Handler",
+                "offset": 6,
+                "file": "sample.c",
+                "line": 117,
+                "basis": {
+                  "kind": "cfi",
+                  "from": "main",
+                  "cfa": {"register": "sp", "offset": 8},
+                  "return_address": {"saved_at": 537133044}
+                }
+              }
+            ],
+            "stop": {"reason": "return_address_invalid", "address": 4294967295, "function": "Reset_Handler"}
+          },
+          "elf": {
+            "match": "yes",
+            "checked": [{"role": "vectors", "address": 0, "length": 64}, {"role": "code", "address": 64, "length": 32}]
+          },
+          "unreadable": []
+        }
+      },
+      "forced_bus_fault": {
+        "description": "BusFault 未使能，read_word(0x60000000) 的精确总线错误升级为 HardFault；线程按 RTOS 的方式使用 PSP（示例按此构造栈，PSPLIM 为线程栈下限）；main 是线程入口，保存的 LR 为 0",
+        "snapshot": {
+          "format": "daplink-tools/core-snapshot",
+          "version": 1,
+          "time": "2026-12-21T10:17:40.052+08:00",
+          "target": "nrf54l",
+          "probe": {"backend": "pyocd", "probe_type": "cmsisdap", "probe_id": "DEMO-CMSIS-DAP-001"},
+          "request": {"halt": true, "keep_halted": true, "stack_bytes": 256, "code_bytes": 32},
+          "core": {"name": "Cortex-M33", "architecture": "ARMv8-M Mainline", "security_extension": true, "fpu": true},
+          "state_before": "RUNNING",
+          "halted": true,
+          "state_after": "HALTED",
+          "security_state": "secure",
+          "registers": {
+            "r0": 1610612736,
+            "r1": 3,
+            "r2": 0,
+            "r3": 127,
+            "r4": 536871050,
+            "r5": 536870912,
+            "r6": 0,
+            "r7": 0,
+            "r8": 0,
+            "r9": 0,
+            "r10": 0,
+            "r11": 0,
+            "r12": 0,
+            "sp": 537132800,
+            "lr": 4294967293,
+            "pc": 76,
+            "xpsr": 16777219,
+            "msp": 537132800,
+            "psp": 536879048,
+            "control": 2,
+            "primask": 0,
+            "basepri": 0,
+            "faultmask": 0,
+            "msp_s": 537132800,
+            "psp_s": 536879048,
+            "msp_ns": 0,
+            "psp_ns": 0,
+            "msplim_s": 0,
+            "psplim_s": 536878080
+          },
+          "unreadable": {},
+          "system": {
+            "cpuid": 1091555860,
+            "icsr": 2051,
+            "vtor": 0,
+            "aircr": 4194631680,
+            "ccr": 513,
+            "shcsr": 4,
+            "cfsr": 33280,
+            "hfsr": 1073741824,
+            "dfsr": 1,
+            "mmfar": 1610612736,
+            "bfar": 1610612736,
+            "afsr": 0,
+            "sfsr": 0,
+            "sfar": 0,
+            "dhcsr": 1245187,
+            "demcr": 16777216,
+            "fpccr": 3221225472
+          },
+          "system_ns": {"vtor": 0, "ccr": 513, "shcsr": 0, "cfsr": 0, "mmfar": 0},
+          "memory": [
+            {
+              "role": "stack",
+              "register": "msp",
+              "address": 537132800,
+              "length": 256,
+              "data": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/////w=="
+            },
+            {
+              "role": "stack",
+              "register": "psp",
+              "address": 536879048,
+              "length": 256,
+              "data": "AAAAYAMAAAAAAAAAfwAAAAAAAADDAAAARgAAAAAAAGEAAAAAAwAAAAAAAADfAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+            },
+            {
+              "role": "code",
+              "address": 60,
+              "length": 32,
+              "data": "VwAAAJD78fBwRwBocEf+5/7n/uf+5/7n/uf+5zi1BEY="
+            },
+            {
+              "role": "vectors",
+              "address": 0,
+              "length": 64,
+              "data": "AAAEIOcAAABLAAAATQAAAE8AAABRAAAAUwAAAFUAAAAAAAAAAAAAAAAAAABXAAAAVwAAAAAAAABXAAAAVwAAAA=="
+            }
+          ],
+          "skipped": [{"role": "stack", "register": "msp_ns", "address": 0, "reason": "not_in_ram"}]
+        },
+        "report": {
+          "kind": "fault",
+          "exception": {"number": 3, "name": "HardFault", "escalated": true},
+          "faults": [
+            {"register": "CFSR", "value": 33280, "bits": ["BFSR.PRECISERR", "BFSR.BFARVALID"]},
+            {"register": "HFSR", "value": 1073741824, "bits": ["FORCED"]}
+          ],
+          "fault_addresses": [
+            {"register": "BFAR", "value": 1610612736, "valid": true},
+            {"register": "MMFAR", "value": 1610612736, "valid": false}
+          ],
+          "frame": {
+            "stack": "PSP",
+            "security": "secure",
+            "type": "basic",
+            "exc_return": 4294967293,
+            "address": 536879048,
+            "additional_state": false,
+            "padding": false,
+            "sp_before": 536879080,
+            "registers": {"r0": 1610612736, "r1": 3, "r2": 0, "r3": 127, "r12": 0, "lr": 195, "pc": 70, "xpsr": 1627389952}
+          },
+          "location": {"address": 70, "function": "read_word", "offset": 0, "file": "sample.c", "line": 79},
+          "instruction": {"address": 70, "bytes": "0068", "text": "ldr r0, [r0]"},
+          "backtrace": {
+            "frames": [
+              {
+                "index": 0,
+                "kind": "function",
+                "pc": 76,
+                "function": "HardFault_Handler",
+                "offset": 0,
+                "file": "sample.c",
+                "line": 129,
+                "basis": {"kind": "current_pc"}
+              },
+              {
+                "index": 1,
+                "kind": "exception",
+                "exception": "HardFault",
+                "exc_return": 4294967293,
+                "stack": "PSP",
+                "security": "secure",
+                "type": "basic",
+                "address": 536879048,
+                "additional_state": false,
+                "padding": false,
+                "basis": {"kind": "exc_return", "from": "HardFault_Handler", "frame_at": "psp"}
+              },
+              {
+                "index": 2,
+                "kind": "function",
+                "pc": 70,
+                "function": "read_word",
+                "offset": 0,
+                "file": "sample.c",
+                "line": 79,
+                "basis": {"kind": "exception_frame"}
+              },
+              {
+                "index": 3,
+                "kind": "function",
+                "pc": 194,
+                "function": "app_step",
+                "offset": 70,
+                "file": "sample.c",
+                "line": 101,
+                "basis": {
+                  "kind": "cfi",
+                  "from": "read_word",
+                  "cfa": {"register": "sp", "offset": 0},
+                  "return_address": {"register": "lr"}
+                }
+              },
+              {
+                "index": 4,
+                "kind": "function",
+                "pc": 222,
+                "function": "main",
+                "offset": 10,
+                "file": "sample.c",
+                "line": 110,
+                "basis": {
+                  "kind": "cfi",
+                  "from": "app_step",
+                  "cfa": {"register": "sp", "offset": 16},
+                  "return_address": {"saved_at": 536879092}
+                }
+              }
+            ],
+            "stop": {"reason": "return_address_invalid", "address": 0, "function": "main"}
+          },
+          "elf": {
+            "match": "yes",
+            "checked": [{"role": "vectors", "address": 0, "length": 64}, {"role": "code", "address": 60, "length": 32}]
+          },
+          "unreadable": []
+        }
+      },
+      "running": {
+        "description": "没有故障：快照暂停了运行中的 CPU（停在 app_step 内），读完后恢复运行",
+        "snapshot": {
+          "format": "daplink-tools/core-snapshot",
+          "version": 1,
+          "time": "2026-12-21T10:20:11.730+08:00",
+          "target": "nrf54l",
+          "probe": {"backend": "pyocd", "probe_type": "cmsisdap", "probe_id": "DEMO-CMSIS-DAP-001"},
+          "request": {"halt": true, "keep_halted": false, "stack_bytes": 256, "code_bytes": 32},
+          "core": {"name": "Cortex-M33", "architecture": "ARMv8-M Mainline", "security_extension": true, "fpu": true},
+          "state_before": "RUNNING",
+          "halted": true,
+          "state_after": "RUNNING",
+          "security_state": "secure",
+          "registers": {
+            "r0": 5,
+            "r1": 5,
+            "r2": 0,
+            "r3": 42,
+            "r4": 536871024,
+            "r5": 0,
+            "r6": 0,
+            "r7": 0,
+            "r8": 0,
+            "r9": 0,
+            "r10": 0,
+            "r11": 0,
+            "r12": 0,
+            "sp": 537133024,
+            "lr": 223,
+            "pc": 136,
+            "xpsr": 16777216,
+            "msp": 537133024,
+            "psp": 0,
+            "control": 0,
+            "primask": 0,
+            "basepri": 0,
+            "faultmask": 0,
+            "msp_s": 537133024,
+            "psp_s": 0,
+            "msp_ns": 0,
+            "psp_ns": 0,
+            "msplim_s": 0,
+            "psplim_s": 0
+          },
+          "unreadable": {},
+          "system": {
+            "cpuid": 1091555860,
+            "icsr": 0,
+            "vtor": 0,
+            "aircr": 4194631680,
+            "ccr": 529,
+            "shcsr": 983040,
+            "cfsr": 0,
+            "hfsr": 0,
+            "dfsr": 1,
+            "mmfar": 0,
+            "bfar": 0,
+            "afsr": 0,
+            "sfsr": 0,
+            "sfar": 0,
+            "dhcsr": 1245187,
+            "demcr": 16777216,
+            "fpccr": 3221225472
+          },
+          "system_ns": {"vtor": 0, "ccr": 513, "shcsr": 0, "cfsr": 0, "mmfar": 0},
+          "memory": [
+            {
+              "role": "stack",
+              "register": "msp",
+              "address": 537133024,
+              "length": 32,
+              "data": "AAAAAAUAAAAAAAAA3wAAAAAAAADtAAAAAAAAAP////8="
+            },
+            {
+              "role": "code",
+              "address": 120,
+              "length": 32,
+              "data": "cAAAIDi1AUYSTGNoATNjYKNoATOjYKNoD00rYKNoQ/M="
+            },
+            {
+              "role": "vectors",
+              "address": 0,
+              "length": 64,
+              "data": "AAAEIOcAAABLAAAATQAAAE8AAABRAAAAUwAAAFUAAAAAAAAAAAAAAAAAAABXAAAAVwAAAAAAAABXAAAAVwAAAA=="
+            }
+          ],
+          "skipped": [{"role": "stack", "register": "psp", "address": 0, "reason": "not_in_ram"}]
+        },
+        "report": {
+          "kind": "none",
+          "exception": null,
+          "faults": [],
+          "fault_addresses": [],
+          "frame": null,
+          "location": {"address": 136, "function": "app_step", "offset": 12, "file": "sample.c", "line": 97},
+          "instruction": {"address": 136, "bytes": "a368", "text": "ldr r3, [r4, #8]"},
+          "backtrace": {
+            "frames": [
+              {
+                "index": 0,
+                "kind": "function",
+                "pc": 136,
+                "function": "app_step",
+                "offset": 12,
+                "file": "sample.c",
+                "line": 97,
+                "basis": {"kind": "current_pc"}
+              },
+              {
+                "index": 1,
+                "kind": "function",
+                "pc": 222,
+                "function": "main",
+                "offset": 10,
+                "file": "sample.c",
+                "line": 110,
+                "basis": {
+                  "kind": "cfi",
+                  "from": "app_step",
+                  "cfa": {"register": "sp", "offset": 16},
+                  "return_address": {"saved_at": 537133036}
+                }
+              },
+              {
+                "index": 2,
+                "kind": "function",
+                "pc": 236,
+                "function": "Reset_Handler",
+                "offset": 6,
+                "file": "sample.c",
+                "line": 117,
+                "basis": {
+                  "kind": "cfi",
+                  "from": "main",
+                  "cfa": {"register": "sp", "offset": 8},
+                  "return_address": {"saved_at": 537133044}
+                }
+              }
+            ],
+            "stop": {"reason": "return_address_invalid", "address": 4294967295, "function": "Reset_Handler"}
+          },
+          "elf": {
+            "match": "yes",
+            "checked": [{"role": "vectors", "address": 0, "length": 64}, {"role": "code", "address": 120, "length": 32}]
+          },
+          "unreadable": []
+        }
+      },
+      "not_halted": {
+        "description": "请求 halt=false：CPU 保持运行，只读到存储器映射的系统寄存器和向量表，内核寄存器全部标为 running",
+        "snapshot": {
+          "format": "daplink-tools/core-snapshot",
+          "version": 1,
+          "time": "2026-12-21T10:21:03.006+08:00",
+          "target": "nrf54l",
+          "probe": {"backend": "pyocd", "probe_type": "cmsisdap", "probe_id": "DEMO-CMSIS-DAP-001"},
+          "request": {"halt": false, "keep_halted": false, "stack_bytes": 256, "code_bytes": 32},
+          "core": {"name": "Cortex-M33", "architecture": "ARMv8-M Mainline", "security_extension": true, "fpu": true},
+          "state_before": "RUNNING",
+          "halted": false,
+          "state_after": "RUNNING",
+          "security_state": "secure",
+          "registers": {},
+          "unreadable": {
+            "r0": "running",
+            "r1": "running",
+            "r2": "running",
+            "r3": "running",
+            "r4": "running",
+            "r5": "running",
+            "r6": "running",
+            "r7": "running",
+            "r8": "running",
+            "r9": "running",
+            "r10": "running",
+            "r11": "running",
+            "r12": "running",
+            "sp": "running",
+            "lr": "running",
+            "pc": "running",
+            "xpsr": "running",
+            "msp": "running",
+            "psp": "running",
+            "control": "running",
+            "primask": "running",
+            "basepri": "running",
+            "faultmask": "running",
+            "msp_s": "running",
+            "psp_s": "running",
+            "msp_ns": "running",
+            "psp_ns": "running",
+            "msplim_s": "running",
+            "psplim_s": "running"
+          },
+          "system": {
+            "cpuid": 1091555860,
+            "icsr": 0,
+            "vtor": 0,
+            "aircr": 4194631680,
+            "ccr": 529,
+            "shcsr": 983040,
+            "cfsr": 0,
+            "hfsr": 0,
+            "dfsr": 0,
+            "mmfar": 0,
+            "bfar": 0,
+            "afsr": 0,
+            "sfsr": 0,
+            "sfar": 0,
+            "dhcsr": 1114113,
+            "demcr": 16777216,
+            "fpccr": 3221225472
+          },
+          "system_ns": {"vtor": 0, "ccr": 513, "shcsr": 0, "cfsr": 0, "mmfar": 0},
+          "memory": [
+            {
+              "role": "vectors",
+              "address": 0,
+              "length": 64,
+              "data": "AAAEIOcAAABLAAAATQAAAE8AAABRAAAAUwAAAFUAAAAAAAAAAAAAAAAAAABXAAAAVwAAAAAAAABXAAAAVwAAAA=="
+            }
+          ],
+          "skipped": [{"role": "stack", "reason": "running"}, {"role": "code", "reason": "running"}]
+        },
+        "report": {
+          "kind": "none",
+          "exception": null,
+          "faults": [],
+          "fault_addresses": [],
+          "frame": null,
+          "location": null,
+          "instruction": null,
+          "backtrace": {"frames": [], "stop": {"reason": "no_registers"}},
+          "elf": {"match": "yes", "checked": [{"role": "vectors", "address": 0, "length": 64}]},
+          "unreadable": [
+            {
+              "reason": "running",
+              "names": [
+                "r0",
+                "r1",
+                "r2",
+                "r3",
+                "r4",
+                "r5",
+                "r6",
+                "r7",
+                "r8",
+                "r9",
+                "r10",
+                "r11",
+                "r12",
+                "sp",
+                "lr",
+                "pc",
+                "xpsr",
+                "msp",
+                "psp",
+                "control",
+                "primask",
+                "basepri",
+                "faultmask",
+                "msp_s",
+                "psp_s",
+                "msp_ns",
+                "psp_ns",
+                "msplim_s",
+                "psplim_s"
+              ]
+            }
+          ]
+        }
+      },
+      "lockup": {
+        "description": "锁死：HardFault 处理期间再次出错（示意，示例固件本身不会锁死）。PC 是锁死时的固定值；暂停后 DHCSR.S_LOCKUP 已清零，锁死只能从 state_before 看出；锁死不是运行状态，读完后不恢复",
+        "snapshot": {
+          "format": "daplink-tools/core-snapshot",
+          "version": 1,
+          "time": "2026-12-21T10:24:55.391+08:00",
+          "target": "nrf54l",
+          "probe": {"backend": "pyocd", "probe_type": "cmsisdap", "probe_id": "DEMO-CMSIS-DAP-001"},
+          "request": {"halt": true, "keep_halted": false, "stack_bytes": 256, "code_bytes": 32},
+          "core": {"name": "Cortex-M33", "architecture": "ARMv8-M Mainline", "security_extension": true, "fpu": true},
+          "state_before": "LOCKUP",
+          "halted": true,
+          "state_after": "HALTED",
+          "security_state": "secure",
+          "registers": {
+            "r0": 0,
+            "r1": 0,
+            "r2": 0,
+            "r3": 0,
+            "r4": 0,
+            "r5": 0,
+            "r6": 0,
+            "r7": 0,
+            "r8": 0,
+            "r9": 0,
+            "r10": 0,
+            "r11": 0,
+            "r12": 0,
+            "sp": 537132944,
+            "lr": 4294967289,
+            "pc": 4026531838,
+            "xpsr": 16777219,
+            "msp": 537132944,
+            "psp": 0,
+            "control": 0,
+            "primask": 0,
+            "basepri": 0,
+            "faultmask": 0,
+            "msp_s": 537132944,
+            "psp_s": 0,
+            "msp_ns": 0,
+            "psp_ns": 0,
+            "msplim_s": 0,
+            "psplim_s": 0
+          },
+          "unreadable": {},
+          "system": {
+            "cpuid": 1091555860,
+            "icsr": 2051,
+            "vtor": 0,
+            "aircr": 4194631680,
+            "ccr": 513,
+            "shcsr": 0,
+            "cfsr": 65536,
+            "hfsr": 1073741824,
+            "dfsr": 1,
+            "mmfar": 0,
+            "bfar": 0,
+            "afsr": 0,
+            "sfsr": 0,
+            "sfar": 0,
+            "dhcsr": 1245187,
+            "demcr": 16777216,
+            "fpccr": 3221225472
+          },
+          "system_ns": {"vtor": 0, "ccr": 513, "shcsr": 0, "cfsr": 0, "mmfar": 0},
+          "memory": [
+            {
+              "role": "stack",
+              "register": "msp",
+              "address": 537132944,
+              "length": 112,
+              "data": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/////w=="
+            },
+            {
+              "role": "vectors",
+              "address": 0,
+              "length": 64,
+              "data": "AAAEIOcAAABLAAAATQAAAE8AAABRAAAAUwAAAFUAAAAAAAAAAAAAAAAAAABXAAAAVwAAAAAAAABXAAAAVwAAAA=="
+            }
+          ],
+          "skipped": [
+            {"role": "stack", "register": "psp", "address": 0, "reason": "not_in_ram"},
+            {"role": "code", "address": 4026531838, "reason": "not_readable"}
+          ]
+        },
+        "report": {
+          "kind": "lockup",
+          "exception": {"number": 3, "name": "HardFault", "escalated": true},
+          "faults": [
+            {"register": "CFSR", "value": 65536, "bits": ["UFSR.UNDEFINSTR"]},
+            {"register": "HFSR", "value": 1073741824, "bits": ["FORCED"]}
+          ],
+          "fault_addresses": [],
+          "frame": null,
+          "location": null,
+          "instruction": null,
+          "backtrace": {"frames": [], "stop": {"reason": "lockup"}},
+          "elf": {"match": "yes", "checked": [{"role": "vectors", "address": 0, "length": 64}]},
+          "unreadable": []
+        }
+      },
+      "nonsecure_session": {
+        "description": "调试连接只有非安全权限（如开启了 SECUREAPPROTECT）：安全域的栈指针、栈限制和 SFSR/SFAR 读不到；系统寄存器读到的是非安全视图，没有 system_ns。地址沿用示例固件，只示意读取结果",
+        "snapshot": {
+          "format": "daplink-tools/core-snapshot",
+          "version": 1,
+          "time": "2026-12-21T10:26:30.114+08:00",
+          "target": "nrf54l",
+          "probe": {"backend": "pyocd", "probe_type": "cmsisdap", "probe_id": "DEMO-CMSIS-DAP-001"},
+          "request": {"halt": true, "keep_halted": false, "stack_bytes": 256, "code_bytes": 32},
+          "core": {"name": "Cortex-M33", "architecture": "ARMv8-M Mainline", "security_extension": true, "fpu": true},
+          "state_before": "RUNNING",
+          "halted": true,
+          "state_after": "RUNNING",
+          "security_state": "nonsecure",
+          "registers": {
+            "r0": 5,
+            "r1": 5,
+            "r2": 0,
+            "r3": 42,
+            "r4": 536871024,
+            "r5": 0,
+            "r6": 0,
+            "r7": 0,
+            "r8": 0,
+            "r9": 0,
+            "r10": 0,
+            "r11": 0,
+            "r12": 0,
+            "sp": 537133024,
+            "lr": 223,
+            "pc": 136,
+            "xpsr": 16777216,
+            "msp": 537133024,
+            "psp": 0,
+            "control": 0,
+            "primask": 0,
+            "basepri": 0,
+            "faultmask": 0,
+            "msp_ns": 537133024,
+            "psp_ns": 0
+          },
+          "unreadable": {
+            "msp_s": "secure",
+            "psp_s": "secure",
+            "msplim_s": "secure",
+            "psplim_s": "secure",
+            "sfsr": "secure",
+            "sfar": "secure"
+          },
+          "system": {
+            "cpuid": 1091555860,
+            "icsr": 0,
+            "vtor": 0,
+            "aircr": 4194631680,
+            "ccr": 529,
+            "shcsr": 458752,
+            "cfsr": 0,
+            "hfsr": 0,
+            "dfsr": 1,
+            "mmfar": 0,
+            "bfar": 0,
+            "afsr": 0,
+            "dhcsr": 196611,
+            "demcr": 16777216,
+            "fpccr": 3221225472
+          },
+          "memory": [
+            {
+              "role": "stack",
+              "register": "msp",
+              "address": 537133024,
+              "length": 32,
+              "data": "AAAAAAUAAAAAAAAA3wAAAAAAAADtAAAAAAAAAP////8="
+            },
+            {
+              "role": "code",
+              "address": 120,
+              "length": 32,
+              "data": "cAAAIDi1AUYSTGNoATNjYKNoATOjYKNoD00rYKNoQ/M="
+            },
+            {
+              "role": "vectors",
+              "address": 0,
+              "length": 64,
+              "data": "AAAEIOcAAABLAAAATQAAAE8AAABRAAAAUwAAAFUAAAAAAAAAAAAAAAAAAABXAAAAVwAAAAAAAABXAAAAVwAAAA=="
+            }
+          ],
+          "skipped": [{"role": "stack", "register": "psp", "address": 0, "reason": "not_in_ram"}]
+        },
+        "report": {
+          "kind": "none",
+          "exception": null,
+          "faults": [],
+          "fault_addresses": [],
+          "frame": null,
+          "location": {"address": 136, "function": "app_step", "offset": 12, "file": "sample.c", "line": 97},
+          "instruction": {"address": 136, "bytes": "a368", "text": "ldr r3, [r4, #8]"},
+          "backtrace": {
+            "frames": [
+              {
+                "index": 0,
+                "kind": "function",
+                "pc": 136,
+                "function": "app_step",
+                "offset": 12,
+                "file": "sample.c",
+                "line": 97,
+                "basis": {"kind": "current_pc"}
+              },
+              {
+                "index": 1,
+                "kind": "function",
+                "pc": 222,
+                "function": "main",
+                "offset": 10,
+                "file": "sample.c",
+                "line": 110,
+                "basis": {
+                  "kind": "cfi",
+                  "from": "app_step",
+                  "cfa": {"register": "sp", "offset": 16},
+                  "return_address": {"saved_at": 537133036}
+                }
+              },
+              {
+                "index": 2,
+                "kind": "function",
+                "pc": 236,
+                "function": "Reset_Handler",
+                "offset": 6,
+                "file": "sample.c",
+                "line": 117,
+                "basis": {
+                  "kind": "cfi",
+                  "from": "main",
+                  "cfa": {"register": "sp", "offset": 8},
+                  "return_address": {"saved_at": 537133044}
+                }
+              }
+            ],
+            "stop": {"reason": "return_address_invalid", "address": 4294967295, "function": "Reset_Handler"}
+          },
+          "elf": {
+            "match": "yes",
+            "checked": [{"role": "vectors", "address": 0, "length": 64}, {"role": "code", "address": 120, "length": 32}]
+          },
+          "unreadable": [{"reason": "secure", "names": ["msp_s", "psp_s", "msplim_s", "psplim_s", "sfsr", "sfar"]}]
+        }
+      }
+    }
+  },
+  "svd": {
+    "file": "examples/sample-device.svd",
+    "device": {
+      "name": "SAMPLE_DEVICE",
+      "cpu": "CM33",
+      "width": 32,
+      "peripherals": ["FICR", "TIMER0", "TIMER1", "UART0", "PWM0"]
+    },
+    "peripherals": {
+      "FICR": {
+        "base": 16760832,
+        "derived_from": null,
+        "group": null,
+        "registers": [
+          {
+            "path": "FICR.DEVICEID[0]",
+            "address": 16761604,
+            "size": 32,
+            "access": "read-only",
+            "reset": 4294967295,
+            "read_action": null,
+            "readable": true,
+            "fields": []
+          },
+          {
+            "path": "FICR.DEVICEID[1]",
+            "address": 16761608,
+            "size": 32,
+            "access": "read-only",
+            "reset": 4294967295,
+            "read_action": null,
+            "readable": true,
+            "fields": []
+          },
+          {
+            "path": "FICR.PART",
+            "address": 16761628,
+            "size": 32,
+            "access": "read-only",
+            "reset": 346901,
+            "read_action": null,
+            "readable": true,
+            "fields": [
+              {
+                "name": "PART",
+                "lsb": 0,
+                "width": 32,
+                "enums": [{"value": 346901, "name": "N54L15"}, {"default": true, "name": "Unspecified"}]
+              }
+            ]
+          }
+        ]
+      },
+      "TIMER1": {
+        "base": 1073811456,
+        "derived_from": "TIMER0",
+        "group": "TIMER",
+        "registers": [
+          {
+            "path": "TIMER1.TASKS_START",
+            "address": 1073811456,
+            "size": 32,
+            "access": "write-only",
+            "reset": 0,
+            "read_action": null,
+            "readable": false,
+            "fields": [{"name": "TASKS_START", "lsb": 0, "width": 1, "enums": [{"value": 1, "name": "Trigger"}]}]
+          },
+          {
+            "path": "TIMER1.EVENTS_COMPARE[0]",
+            "address": 1073811776,
+            "size": 32,
+            "access": "read-write",
+            "reset": 0,
+            "read_action": null,
+            "readable": true,
+            "fields": [
+              {
+                "name": "EVENTS_COMPARE",
+                "lsb": 0,
+                "width": 1,
+                "enums": [{"value": 0, "name": "NotGenerated"}, {"value": 1, "name": "Generated"}]
+              }
+            ]
+          },
+          {
+            "path": "TIMER1.EVENTS_COMPARE[1]",
+            "address": 1073811780,
+            "size": 32,
+            "access": "read-write",
+            "reset": 0,
+            "read_action": null,
+            "readable": true,
+            "fields": [
+              {
+                "name": "EVENTS_COMPARE",
+                "lsb": 0,
+                "width": 1,
+                "enums": [{"value": 0, "name": "NotGenerated"}, {"value": 1, "name": "Generated"}]
+              }
+            ]
+          },
+          {
+            "path": "TIMER1.EVENTS_COMPARE[2]",
+            "address": 1073811784,
+            "size": 32,
+            "access": "read-write",
+            "reset": 0,
+            "read_action": null,
+            "readable": true,
+            "fields": [
+              {
+                "name": "EVENTS_COMPARE",
+                "lsb": 0,
+                "width": 1,
+                "enums": [{"value": 0, "name": "NotGenerated"}, {"value": 1, "name": "Generated"}]
+              }
+            ]
+          },
+          {
+            "path": "TIMER1.EVENTS_COMPARE[3]",
+            "address": 1073811788,
+            "size": 32,
+            "access": "read-write",
+            "reset": 0,
+            "read_action": null,
+            "readable": true,
+            "fields": [
+              {
+                "name": "EVENTS_COMPARE",
+                "lsb": 0,
+                "width": 1,
+                "enums": [{"value": 0, "name": "NotGenerated"}, {"value": 1, "name": "Generated"}]
+              }
+            ]
+          },
+          {
+            "path": "TIMER1.STATUS",
+            "address": 1073812480,
+            "size": 16,
+            "access": "read-only",
+            "reset": 0,
+            "read_action": null,
+            "readable": true,
+            "fields": [{"name": "RUNNING", "lsb": 0, "width": 1}, {"name": "OVERFLOWS", "lsb": 8, "width": 8}]
+          },
+          {
+            "path": "TIMER1.MODE",
+            "address": 1073812740,
+            "size": 32,
+            "access": "read-write",
+            "reset": 0,
+            "read_action": null,
+            "readable": true,
+            "fields": [
+              {
+                "name": "MODE",
+                "lsb": 0,
+                "width": 2,
+                "enums": [
+                  {"value": 0, "name": "Timer"},
+                  {"value": 1, "name": "Counter"},
+                  {"value": 2, "name": "LowPowerCounter"}
+                ]
+              }
+            ]
+          },
+          {
+            "path": "TIMER1.BITMODE",
+            "address": 1073812744,
+            "size": 32,
+            "access": "read-write",
+            "reset": 0,
+            "read_action": null,
+            "readable": true,
+            "fields": [
+              {
+                "name": "BITMODE",
+                "lsb": 0,
+                "width": 2,
+                "enums": [
+                  {"value": 0, "name": "16Bit"},
+                  {"value": 1, "name": "08Bit"},
+                  {"value": 2, "name": "24Bit"},
+                  {"value": 3, "name": "32Bit"}
+                ]
+              }
+            ]
+          },
+          {
+            "path": "TIMER1.PRESCALER",
+            "address": 1073812752,
+            "size": 32,
+            "access": "read-write",
+            "reset": 4,
+            "read_action": null,
+            "readable": true,
+            "fields": [{"name": "PRESCALER", "lsb": 0, "width": 4}]
+          },
+          {
+            "path": "TIMER1.CC[0]",
+            "address": 1073812800,
+            "size": 32,
+            "access": "read-write",
+            "reset": 0,
+            "read_action": null,
+            "readable": true,
+            "fields": []
+          },
+          {
+            "path": "TIMER1.CC[1]",
+            "address": 1073812804,
+            "size": 32,
+            "access": "read-write",
+            "reset": 0,
+            "read_action": null,
+            "readable": true,
+            "fields": []
+          },
+          {
+            "path": "TIMER1.CC[2]",
+            "address": 1073812808,
+            "size": 32,
+            "access": "read-write",
+            "reset": 0,
+            "read_action": null,
+            "readable": true,
+            "fields": []
+          },
+          {
+            "path": "TIMER1.CC[3]",
+            "address": 1073812812,
+            "size": 32,
+            "access": "read-write",
+            "reset": 0,
+            "read_action": null,
+            "readable": true,
+            "fields": []
+          }
+        ]
+      },
+      "UART0": {
+        "base": 1073872896,
+        "derived_from": null,
+        "group": null,
+        "registers": [
+          {
+            "path": "UART0.ERRORSRC",
+            "address": 1073874048,
+            "size": 32,
+            "access": "read-write",
+            "reset": 0,
+            "read_action": null,
+            "readable": true,
+            "fields": [
+              {"name": "OVERRUN", "lsb": 0, "width": 1},
+              {"name": "PARITY", "lsb": 1, "width": 1},
+              {"name": "FRAMING", "lsb": 2, "width": 1}
+            ]
+          },
+          {
+            "path": "UART0.PSEL.TXD",
+            "address": 1073874176,
+            "size": 32,
+            "access": "read-write",
+            "reset": 4294967295,
+            "read_action": null,
+            "readable": true,
+            "fields": [
+              {"name": "PIN", "lsb": 0, "width": 5},
+              {"name": "PORT", "lsb": 5, "width": 2},
+              {
+                "name": "CONNECT",
+                "lsb": 31,
+                "width": 1,
+                "enums": [{"value": 0, "name": "Connected"}, {"value": 1, "name": "Disconnected"}]
+              }
+            ]
+          },
+          {
+            "path": "UART0.PSEL.RXD",
+            "address": 1073874180,
+            "size": 32,
+            "access": "read-write",
+            "reset": 4294967295,
+            "read_action": null,
+            "readable": true,
+            "fields": [
+              {"name": "PIN", "lsb": 0, "width": 5},
+              {"name": "PORT", "lsb": 5, "width": 2},
+              {
+                "name": "CONNECT",
+                "lsb": 31,
+                "width": 1,
+                "enums": [{"value": 0, "name": "Connected"}, {"value": 1, "name": "Disconnected"}]
+              }
+            ]
+          },
+          {
+            "path": "UART0.RXDATA",
+            "address": 1073874200,
+            "size": 8,
+            "access": "read-only",
+            "reset": 0,
+            "read_action": "clear",
+            "readable": true,
+            "fields": []
+          }
+        ]
+      },
+      "PWM0": {
+        "base": 1073938432,
+        "derived_from": null,
+        "group": null,
+        "registers": [
+          {
+            "path": "PWM0.SEQ[0].PTR",
+            "address": 1073939744,
+            "size": 32,
+            "access": "read-write",
+            "reset": 0,
+            "read_action": null,
+            "readable": true,
+            "fields": []
+          },
+          {
+            "path": "PWM0.SEQ[0].CNT",
+            "address": 1073939748,
+            "size": 32,
+            "access": "read-write",
+            "reset": 0,
+            "read_action": null,
+            "readable": true,
+            "fields": [{"name": "CNT", "lsb": 0, "width": 15}]
+          },
+          {
+            "path": "PWM0.SEQ[1].PTR",
+            "address": 1073939776,
+            "size": 32,
+            "access": "read-write",
+            "reset": 0,
+            "read_action": null,
+            "readable": true,
+            "fields": []
+          },
+          {
+            "path": "PWM0.SEQ[1].CNT",
+            "address": 1073939780,
+            "size": 32,
+            "access": "read-write",
+            "reset": 0,
+            "read_action": null,
+            "readable": true,
+            "fields": [{"name": "CNT", "lsb": 0, "width": 15}]
+          }
+        ]
+      }
+    }
+  },
+  "read_mmio": {
+    "request": {
+      "registers": [
+        {"address": "0x40011140", "width": 32},
+        {"address": "0x40011400", "width": 16},
+        {"address": "0x40011504", "width": 32},
+        {"address": "0x40011508", "width": 32},
+        {"address": "0x40011510", "width": 32},
+        {"address": "0x00FFC31C", "width": 32},
+        {"address": "0x40090000", "width": 32}
+      ]
+    },
+    "result": {
+      "values": [
+        {"address": 1073811776, "width": 32, "value": 1},
+        {"address": 1073812480, "width": 16, "value": 769},
+        {"address": 1073812740, "width": 32, "value": 0},
+        {"address": 1073812744, "width": 32, "value": 3},
+        {"address": 1073812752, "width": 32, "value": 4},
+        {"address": 16761628, "width": 32, "value": 346901},
+        {"address": 1074331648, "width": 32, "error": "bus_fault", "message": "读取失败：总线错误（地址没有映射，或外设未上电、没有时钟）"}
+      ],
+      "state": "RUNNING"
+    }
+  }
+}
