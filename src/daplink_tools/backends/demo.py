@@ -4,6 +4,8 @@ import math
 import struct
 import time
 
+from daplink_tools.backends import demo_fault
+from daplink_tools.core.diagnostics import SCB, MmioFault
 from daplink_tools.core.models import (
     STORAGE_CAPABILITIES,
     ConnectionConfig,
@@ -49,7 +51,9 @@ SCENARIOS = {
     "jlink_busy": "J-Link 可以发现，连接时报告被其它程序占用",
     "duplicate_serial": "两台 CMSIS-DAP 的完整序列号相同",
     "no_probes": "驱动正常，没有探针",
+    "fault": "CMSIS-DAP 与 J-Link 各一台；目标停在 UsageFault，Flash 中是示例固件",
 }
+DHCSR_HALTED = (1 << 17) | (1 << 1)  # S_HALT, C_HALT
 
 
 class DemoBackend:
@@ -82,6 +86,12 @@ class DemoBackend:
         ram[SAMPLE_DATA_ADDRESS - 0x20000000 : SAMPLE_DATA_ADDRESS - 0x20000000 + len(SAMPLE_DATA)] = (
             SAMPLE_DATA
         )
+        self._core = demo_fault.RUNNING
+        # DFSR.HALTED: set once a debugger halts the CPU, until software clears it.
+        self._debug_halted = False
+        if scenario == "fault":
+            self._memory[0][: len(demo_fault.SAMPLE_IMAGE)] = demo_fault.SAMPLE_IMAGE
+            self._set_core(demo_fault.FAULT)
         self._run_seconds = 0.0  # Time the simulated CPU has run since the last reset.
         self._run_since = time.monotonic()
         self._run_shown = -1
@@ -164,8 +174,11 @@ class DemoBackend:
                 "control",
                 "rtt",
                 "watch",
+                "core_snapshot",
+                "read_mmio",
                 *STORAGE_CAPABILITIES,
             ],
+            "svd": None,  # The window opens a file; pyOCD's own SVDs are tested without a target.
         }
 
     def regions(self) -> list[Region]:
@@ -220,6 +233,54 @@ class DemoBackend:
     def halt(self) -> None:
         self._run()
         self.state = "HALTED"
+        self._debug_halted = True
+
+    # --- fault analysis and registers (backends/demo_fault.py) ------------------------------------
+
+    def _set_core(self, core: dict) -> None:
+        """Switch the simulated core state; its stack bytes go into RAM where its SP points."""
+        self._core = core
+        address, data = core["stack"]
+        self.write_ram(address, data)
+
+    def core_info(self) -> dict:
+        return dict(demo_fault.CORE)
+
+    def read_core_registers(self, names: list[str]) -> list[int]:
+        if self.state != "HALTED":
+            raise ToolError("CPU 未暂停，内核寄存器读不到（模拟）")
+        registers = self._core["registers"]
+        missing = [name for name in names if name not in registers]
+        if missing:
+            raise ToolError(f"模拟内核没有寄存器 {missing[0]}")
+        return [registers[name] for name in names]
+
+    def read_mmio(self, address: int, width: int) -> int:
+        word = address & ~3
+        shift = (address - word) * 8
+        mask = (1 << width) - 1
+        system = {value: name for name, value in SCB.items()}
+        if word in system:
+            value = self._core["system"].get(system[word], 0)
+            if system[word] == "dhcsr":
+                value = value & ~DHCSR_HALTED | (DHCSR_HALTED if self.state == "HALTED" else 0)
+            elif system[word] == "dfsr":
+                value = value & ~1 | int(self._debug_halted)
+            return (value >> shift) & mask
+        if word - 0x20000 in system:  # The Non-secure alias of the SCB
+            return (self._core["system_ns"].get(system[word - 0x20000], 0) >> shift) & mask
+        if word in demo_fault.PERIPHERALS:
+            return (demo_fault.PERIPHERALS[word] >> shift) & mask
+        if any(start <= address < end for start, end in demo_fault.BLOCKS):
+            return 0
+        try:
+            data = self.read(address, width // 8)
+        except ToolError:
+            raise MmioFault() from None
+        return int.from_bytes(data, "little")
+
+    def security_state(self) -> str | None:
+        return "secure"
 
     def program(self, segments: tuple[Segment, ...], preserve: bool, ctx: OperationContext) -> None:
         self.halt()
@@ -256,8 +317,11 @@ class DemoBackend:
             raise ToolError("未知目标控制操作")
         self._run()
         self.state = "HALTED" if action in {"halt", "reset_halt"} else "RUNNING"
+        self._debug_halted = self._debug_halted or self.state == "HALTED"
         if action in {"reset", "reset_halt"}:
             self._run_seconds, self._run_shown = 0.0, -1
+            if self._core is not demo_fault.RUNNING:
+                self._set_core(demo_fault.RUNNING)  # A reset clears the fault.
             self._init_rtt()
         return {"action": action, "state": self.state}
 

@@ -105,8 +105,8 @@ def compared(qtbot, window):
 
 
 def test_the_storage_pages_sit_between_erase_and_device(window):
-    assert PAGES == ("program", "memory", "erase", "backup", "compare", "device", "rtt", "watch")
-    assert [text for text, _ in NAVIGATION] == ["烧录", "内存", "擦除", "备份", "比对", "设备", "RTT", "变量"]
+    assert " ".join(PAGES) == "program memory erase backup compare device rtt watch diagnostics"
+    assert " ".join(text for text, _ in NAVIGATION) == "烧录 内存 擦除 备份 比对 设备 RTT 变量 诊断"
     assert window.pages.widget(BACKUP) is window.backup and window.pages.widget(COMPARE) is window.compare
 
 

@@ -29,6 +29,14 @@ def watch_dir(tmp_path, monkeypatch):
     return folder
 
 
+@pytest.fixture(autouse=True)
+def snapshot_dir(tmp_path, monkeypatch):
+    """Keep fault snapshots saved by GUI tests in tmp_path instead of the tool installation."""
+    folder = tmp_path / "snapshots"
+    monkeypatch.setattr("daplink_tools.ui.diagnostics_page.default_snapshot_dir", lambda: folder)
+    return folder
+
+
 @pytest.fixture
 def context():
     return OperationContext()

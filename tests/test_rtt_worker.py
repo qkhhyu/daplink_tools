@@ -13,9 +13,9 @@ from daplink_tools.core.events import EventWriter
 
 
 class Worker:
-    def __init__(self):
+    def __init__(self, scenario: str = "mixed"):
         self.process = subprocess.Popen(
-            [sys.executable, "-m", "daplink_tools", "--worker", "--demo"],
+            [sys.executable, "-m", "daplink_tools", "--worker", "--demo", "--demo-scenario", scenario],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

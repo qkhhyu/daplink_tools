@@ -70,6 +70,7 @@ from . import icons, theme
 from .backup_page import BackupPage
 from .client import WorkerClient
 from .compare_page import ComparePage, report_name
+from .diagnostics_page import MAX_MMIO, DiagnosticsPage
 from .inspector import ImageInspector
 from .pages import (
     DATA_FORMAT_NAMES,
@@ -92,7 +93,7 @@ from .tasks import Tasks
 from .watch_page import WatchPage
 from .widgets import Console, LinkPill, Pill, button, human_size, native_path, range_text, vline
 
-PAGES = ("program", "memory", "erase", "backup", "compare", "device", "rtt", "watch")
+PAGES = ("program", "memory", "erase", "backup", "compare", "device", "rtt", "watch", "diagnostics")
 OLD_PAGES = ("program", "memory", "erase", "device", "rtt")  # Settings saved the page as an index here.
 NAVIGATION = (
     ("烧录", "download"),
@@ -103,6 +104,7 @@ NAVIGATION = (
     ("设备", "device"),
     ("RTT", "terminal"),
     ("变量", "chart"),
+    ("诊断", "pulse"),
 )
 MAX_READ_RANGES = 256
 THEME_MODES = (("system", "跟随系统", "monitor"), ("light", "浅色", "sun"), ("dark", "深色", "moon"))
@@ -126,6 +128,8 @@ PHASES = {
     "watch_pause": "暂停采样…",
     "watch_resume": "继续采样…",
     "watch_stop": "停止采样…",
+    "core_snapshot": "读取快照…",
+    "read_mmio": "读取外设寄存器…",
 }
 PREPARE_PHASES = {"program": "检查固件…", "write": "检查写入范围…", "restore": "检查备份…"}
 EXECUTE_PHASES = {
@@ -163,6 +167,8 @@ FAILURES = {
     "watch_pause": "暂停采样失败",
     "watch_resume": "无法继续采样",
     "watch_stop": "停止采样失败",
+    "core_snapshot": "读取快照失败",
+    "read_mmio": "读取外设失败",
 }
 # Titles for the error codes of docs/probe-api.md; the message below the title stays the worker's.
 PROBE_FAILURES = {
@@ -189,6 +195,8 @@ WATCH_PILLS = {
     "waiting": ("采样等待重连", "warning"),
     "error": ("变量采样出错", "danger"),
 }
+# Flows that connect without reset or halt, whatever the connection bar says; for the log.
+ATTACH_PURPOSES = {"watch_start": "变量采样", "core_snapshot": "读取快照", "read_mmio": "读取外设"}
 WATCH_DONE = {
     "watch_start": "已开始采样",
     "watch_pause": "采样已暂停",
@@ -424,6 +432,7 @@ class MainWindow(QMainWindow):
         self.rtt_slot.addWidget(self.rtt_placeholder)
         self.rtt_window: RttWindow | None = None
         self.variables = WatchPage()
+        self.diagnostics = DiagnosticsPage()
         for page in (
             self.program,
             self.memory,
@@ -433,6 +442,7 @@ class MainWindow(QMainWindow):
             self.device,
             self.rtt_slot,
             self.variables,
+            self.diagnostics,
         ):
             self.pages.addWidget(page)
         self.console_panel = self._build_console()
@@ -462,7 +472,7 @@ class MainWindow(QMainWindow):
         rail.setFixedWidth(76)
         layout = QVBoxLayout(rail)
         layout.setContentsMargins(8, 14, 8, 12)
-        layout.setSpacing(6)
+        layout.setSpacing(4)  # Nine entries of 52 px fit the minimum window height (docs/ui-design.md).
         brand = QLabel()
         brand.setObjectName("brandMark")
         brand.setFixedSize(36, 36)
@@ -481,7 +491,7 @@ class MainWindow(QMainWindow):
             item.setCursor(Qt.CursorShape.PointingHandCursor)
             item.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
             item.setIconSize(QSize(20, 20))
-            item.setFixedSize(60, 56)
+            item.setFixedSize(60, 52)
             item.setToolTip(f"{text}（Ctrl+{index + 1}）")
             icons.bind(item, glyph, "rail_text", checked_role="rail_active_text", size=20)
             self.nav.addButton(item, index)
@@ -665,6 +675,13 @@ class MainWindow(QMainWindow):
         variables.pause_requested.connect(lambda: self._watch_command("watch_pause"))
         variables.resume_requested.connect(lambda: self._watch_command("watch_resume"))
         variables.stop_requested.connect(lambda: self._watch_command("watch_stop"))
+        diagnostics = self.diagnostics
+        diagnostics.snapshot_requested.connect(self._take_snapshot)
+        diagnostics.read_requested.connect(self._read_registers)
+        diagnostics.logged.connect(self._append_log)
+        # The ELF of the other pages, offered on the diagnostics page and used when it has none.
+        rtt.elf.textChanged.connect(diagnostics.set_rtt_elf)
+        variables.elf_edit.textChanged.connect(diagnostics.set_watch_elf)
         client = self.client
         client.rtt_event.connect(self._rtt_event)
         client.watch_event.connect(self._watch_event)
@@ -720,6 +737,7 @@ class MainWindow(QMainWindow):
                 self.backup.refresh_colors()
                 self.compare.refresh_colors()
                 self.variables.refresh_colors()
+                self.diagnostics.refresh_colors()
         finally:
             self._applying_theme = False
 
@@ -827,6 +845,7 @@ class MainWindow(QMainWindow):
             "device": self.device,
             "rtt": self.rtt,
             "watch": self.variables,
+            "diagnostics": self.diagnostics,
         }[origin]
 
     def _toggle_console(self) -> None:
@@ -925,6 +944,11 @@ class MainWindow(QMainWindow):
         self.rtt.target_button.setEnabled(controls)
         self.variables.set_supported(capabilities is None or "watch" in capabilities)
         self.variables.set_actions(start=allowed("watch"), control=idle)
+        self.diagnostics.set_supported(
+            capabilities is None or "core_snapshot" in capabilities,
+            capabilities is None or "read_mmio" in capabilities,
+        )
+        self.diagnostics.set_actions(snapshot=allowed("core_snapshot"), read=allowed("read_mmio"))
         self.load_action.setEnabled(free and not connected)
         self._refresh_status()
         self._update_task_area()
@@ -1092,7 +1116,7 @@ class MainWindow(QMainWindow):
             return
         if self._flow is not None and self._flow.attach and params["connect_mode"] != "attach":
             params["connect_mode"] = "attach"
-            what = "变量采样" if self._flow.kind == "watch_start" else "RTT 采集"
+            what = ATTACH_PURPOSES.get(self._flow.kind, "RTT 采集")
             self._append_log("INFO", f"{what}以附加方式连接：不复位、不暂停目标（连接设置不变）")
         self._submit("connect", params)
 
@@ -1515,6 +1539,7 @@ class MainWindow(QMainWindow):
             self._apply_known_regions()
             self.rtt.set_target(False, "")
             self.variables.set_device({})
+            self.diagnostics.set_device({})
         self._update_enabled()
 
     def _progress(self, phase: str, value: int) -> None:
@@ -1538,6 +1563,8 @@ class MainWindow(QMainWindow):
             "read_ranges": self._on_read_ranges,
             "control": self._on_control,
             "rtt_send": self._on_rtt_send,
+            "core_snapshot": self._on_core_snapshot,
+            "read_mmio": self._on_read_mmio,
         }
         handler = handlers.get(command)
         if handler:
@@ -2041,6 +2068,81 @@ class MainWindow(QMainWindow):
         else:
             self.watch_pill.hide()
 
+    # --- diagnostics --------------------------------------------------------------------------
+
+    def _take_snapshot(self) -> None:
+        page = self.diagnostics
+        if not page.snapshot_button.isEnabled():
+            return
+        params = page.snapshot_params()
+        flow = self._start_flow("core_snapshot", "diagnostics")
+        if flow:
+            flow.attach = True  # A fault on the target must survive the connection: no reset, no halt.
+            self._with_connection(lambda: self._submit("core_snapshot", params))
+
+    def _on_core_snapshot(self, snapshot: dict) -> None:
+        after = snapshot.get("state_after") or ""
+        if after:
+            self._set_state(after)
+        core = (snapshot.get("core") or {}).get("name") or "内核"
+        before = state_label(snapshot.get("state_before") or "")[0]
+        how = "暂停后读取" if snapshot.get("halted") else "未暂停"
+        self._append_log(
+            "INFO",
+            f"已读取快照：{core}，读取前{before}，{how}，读取后{state_label(after)[0] if after else '未知'}",
+        )
+        page = self.diagnostics
+        page.show_part("fault")
+        page.show_snapshot(snapshot)
+        warning = snapshot.get("warning")
+        if warning:
+            self._append_log("WARNING", warning)
+            self._finish("warning", "恢复运行失败", f"{warning}。可以在设备页恢复运行。", done="快照已读取")
+        else:
+            self._finish(done="快照已读取")
+
+    def _read_registers(self, registers: list) -> None:
+        """Read peripheral registers for the diagnostics page, in commands of at most MAX_MMIO."""
+        if not registers:
+            return
+        flow = self._start_flow("read_mmio", "diagnostics")
+        if not flow:
+            return
+        flow.attach = True  # Reading registers must not reset or halt the firmware.
+        chunks = [registers[start : start + MAX_MMIO] for start in range(0, len(registers), MAX_MMIO)]
+        flow.data.update(chunks=chunks[1:], read=0, failed=0)
+        self._with_connection(lambda: self._submit("read_mmio", {"registers": chunks[0]}))
+
+    def _on_read_mmio(self, data: dict) -> None:
+        self.diagnostics.show_values(data)
+        if data.get("state"):
+            self._set_state(data["state"])
+        flow = self._flow
+        if flow is None:
+            return
+        values = data.get("values") or []
+        flow.data["read"] = flow.data.get("read", 0) + sum(1 for entry in values if "value" in entry)
+        flow.data["failed"] = flow.data.get("failed", 0) + sum(1 for entry in values if "value" not in entry)
+        if flow.data.get("chunks") and not flow.cancelled:
+            self._submit("read_mmio", {"registers": flow.data["chunks"].pop(0)})
+            return
+        read, failed = flow.data["read"], flow.data["failed"]
+        name = self.diagnostics.peripheral() or "外设"
+        if flow.cancelled:
+            self._append_log("WARNING", f"读取 {name} 已取消：已读取 {read} 个寄存器")
+            self._finish("warning", "已取消", f"已读取 {read} 个寄存器，其余没有读取。")
+        elif failed:
+            self._append_log("WARNING", f"已读取 {name}：{read} 个寄存器，{failed} 个读取失败")
+            self._finish(
+                "warning",
+                f"{failed} 个寄存器读取失败",
+                "失败的寄存器在“值”一列标出原因，鼠标悬停可以看到说明。",
+                done=f"已读取 {read} 个寄存器",
+            )
+        else:
+            self._append_log("INFO", f"已读取 {name}：{read} 个寄存器")
+            self._finish(done=f"已读取 {read} 个寄存器")
+
     # --- device data --------------------------------------------------------------------------
 
     def _set_device(self, info: dict) -> None:
@@ -2053,6 +2155,7 @@ class MainWindow(QMainWindow):
         self.device.show_info(info)
         self.rtt.set_target(True, info.get("state", ""))
         self.variables.set_device(info)
+        self.diagnostics.set_device(info)
 
     def _set_state(self, state: str) -> None:
         if self.connected and self._device:
@@ -2147,6 +2250,7 @@ class MainWindow(QMainWindow):
         self.program.set_images(entries)
         self.rtt.set_program_file(entries[0]["path"] if entries else "")
         self.variables.set_program_file(entries[0]["path"] if entries else "")
+        self.diagnostics.set_program_file(entries[0]["path"] if entries else "")
         self._image = None
         self._inspect_token = -1
         self._file_signature = None
@@ -2309,6 +2413,7 @@ class MainWindow(QMainWindow):
             "backup": self.backup.config_data(),
             "rtt": self.rtt.config_data(),
             "watch": self.variables.config_data(),
+            "diagnostics": self.diagnostics.config_data(),
         }
 
     def _apply_profile(self, data: dict) -> None:
@@ -2319,6 +2424,7 @@ class MainWindow(QMainWindow):
         self.connection.apply_config(connection)
         self.rtt.apply_config(data.get("rtt"))  # Absent in profiles saved before the RTT page.
         self.variables.apply_config(data.get("watch"))  # Absent before the variable page.
+        self.diagnostics.apply_config(data.get("diagnostics"))  # Absent before the diagnostics page.
         self.program.base.setText(str(program.get("base_address", "0x00000000")))
         self.program.preserve.setChecked(bool(program.get("preserve", True)))
         self.program.run_after.setChecked(bool(program.get("run_after", True)))
@@ -2385,6 +2491,7 @@ class MainWindow(QMainWindow):
             self.memory.mode.setCurrentIndex(ui["memory_mode"])
         self.rtt.apply_view(ui.get("rtt"))
         self.variables.apply_view(ui.get("watch"))
+        self.diagnostics.apply_view(ui.get("diagnostics"))
         window = ui.get("rtt_window")
         if isinstance(window, dict):
             if isinstance(window.get("geometry"), str):
@@ -2411,6 +2518,7 @@ class MainWindow(QMainWindow):
             "backup_folder": self.backup.folder(),
             "compare": self.compare.config_data(),
             "watch": self.variables.view_data(),
+            "diagnostics": self.diagnostics.view_data(),
         }
         return data
 
@@ -2567,6 +2675,7 @@ class MainWindow(QMainWindow):
         self.storage.wait(5000)
         self.comparer.wait(5000)
         self.variables.wait(5000)
+        self.diagnostics.wait(5000)
         if self.rtt_window is not None:  # The terminal's window closes with the application.
             self._dock_rtt(False)
             self.rtt_window.close()

@@ -16,6 +16,7 @@
 | `ui/rtt_page.py` | RTT 终端页：会话状态、通道标签、终端视图、发送栏、采集设置、日志文件状态与保存开关；只产生请求，不直接访问 worker |
 | `ui/rtt_transcript.py` | 无 Qt 的 RTT 显示模型：按通道拼行、ANSI 颜色与日志级别、显示历史上限、过滤和当前视图导出格式 |
 | `ui/watch_page.py` | 变量页：ELF 选择与搜索、观察项表格（表达式、符号表项、手动地址）、采样状态与烧录后的提示、显示历史、记录开关与目录；ELF 解析和记录写出在后台线程进行，只向窗口产生请求 |
+| `ui/diagnostics_page.py` | 诊断页：故障部分读取或打开快照、后台分析、分卡片的报告（结论、故障寄存器、异常栈帧、可展开依据的回溯、ELF 核对）、保存与导出；外设部分按 SVD 列出外设和寄存器、字段解码、按需读取与副作用确认；只向窗口产生请求 |
 | `ui/watch_chart.py` | 变量曲线：有上限的显示历史（按采样数丢弃最早的）、随时间和数组波形两种视图、按行固定的线条颜色、线尾标注、十字线；坐标轴改范围前先放大刻度间隔 |
 | `ui/rtt_export.py` | 无 Qt 的完整日志导出：按顺序合并一次采集的文本日志分卷，没有文本日志时经 `rtt/textlog.py` 由 JSONL 生成；页面在后台线程调用 |
 | `ui/widgets.py` | 横幅、标记、分段切换、弹窗、居中列布局、内存位置条、虚拟 HEX 表格、日志面板 |
@@ -36,16 +37,20 @@
 | `core/watch.py` | 无 Qt 的观察项：表达式解析（成员、下标、文件和函数限定）、结构体展开、手动地址与读取类型、数量和长度限制、按类型解码 |
 | `core/sampler.py` | worker 中的周期采样：把范围规划成较少的读取、节拍与跳过计数、100 ms 合并发送、暂停 / 继续 / 等待重连、前台任务后的 `target_written` 与 `operation_failed` |
 | `core/watchrecord.py` | 无 Qt 的采样记录：CSV（UTF-8 带 BOM）与描述文件、文件命名、重新加载 |
+| `core/diagnostics.py` | worker 中的 `core_snapshot` 与 `read_mmio`：参数检查、暂停与只恢复自己暂停的 CPU、系统寄存器与非安全别名、栈和代码的读取范围、读不到的原因 |
+| `core/fault.py` | 无 Qt 的故障分析：种类与异常、故障寄存器逐位、异常栈帧、位置与反汇编（capstone，随 pyOCD 安装，缺少时只没有指令）、ELF 核对、文本报告；快照文件的写出与读取（`SNAPSHOT_INVALID`） |
+| `core/unwind.py` | 无 Qt 的回溯：按 `.debug_frame` 的 CFI 逐帧展开，经过 EXC_RETURN 进入异常栈帧，栈内容不够、CFA 不增大或返回地址无效时停止并说明原因，不猜测 |
+| `core/svd.py` | 无 Qt 的 SVD 解析（标准库 XML）：派生、数组、簇、继承的 size/access/reset、三种位写法、枚举；外设按需展开为扁平的寄存器表；读取 pyOCD 自带的 SVD 包（`SVD_INVALID`） |
 | `rtt/config.py` / `rtt/memory.py` | RTT 参数和 ELF 符号、控制块校验、增量扫描、环形缓冲读写 |
 | `rtt/controller.py` / `rtt/recording.py` | 长期采集状态机、通道解码、原探针重连、文本/JSONL 分卷与保留生命周期 |
 | `rtt/textlog.py` | 无 Qt 的日志拼行、ANSI 处理、提示文案和文件行格式；完整日志导出已复用，终端显示仍用 `ui/rtt_transcript.py`，尚未迁移 |
 | `rtt/cli.py` | 无 Qt 的 RTT 命令行入口，复用相同 service；`--probe-type` 选择驱动 |
-| `backends/base.py` | 后端结构化 Protocol；`sample(reads)` 一次读取 CPU 状态和多个内存范围，供变量采样使用 |
+| `backends/base.py` | 后端结构化 Protocol；`sample(reads)` 一次读取 CPU 状态和多个内存范围，供变量采样使用；`core_info`、`read_core_registers`、`read_mmio`、`security_state` 供故障快照和外设读取使用 |
 | `backends/probe_registry.py` | pyOCD 探针驱动注册表（CMSIS-DAP、J-Link）：各驱动独立报告状态和枚举，按完整身份精确解析；一个驱动失败不影响另一个 |
 | `backends/pyocd_backend.py` | 经注册表发现和选择探针、Session（J-Link 不供电、不弹窗）、Flash 算法与目标控制；占用与目标连接失败分别给出错误码 |
-| `backends/demo.py` | 内存模拟探针，支持相同工作流；场景模拟混合类型、缺少 J-Link 软件库、占用、重复序列号和无探针 |
+| `backends/demo.py` | 内存模拟探针，支持相同工作流；场景模拟混合类型、缺少 J-Link 软件库、占用、重复序列号和无探针；`fault` 场景的目标停在 UsageFault（数据在 `backends/demo_fault.py`） |
 | `settings.py` | JSON 项目预设读写 |
-| `paths.py` | 工具根目录与默认 RTT 日志、备份、变量记录位置，源码和打包运行均不依赖启动工作目录 |
+| `paths.py` | 工具根目录与默认 RTT 日志、备份、变量记录、故障快照位置，源码和打包运行均不依赖启动工作目录 |
 | `scripts/preview_ui.py` | 使用模拟后端生成实际桌面界面截图 |
 
 ## 通信和任务生命周期
@@ -64,7 +69,7 @@ UI 表单 → WorkerClient → QProcess stdin JSON行
 
 每个请求具有唯一任务 ID。工作进程启动先返回 `ready`，请求结果为 `result` 或 `error`；stdout 只传协议，库的其它输出进入 stderr。Qt 使用事件驱动读取两个管道，并以增量方式处理 UTF-8，硬件等待不会阻塞 UI 主线程。
 
-目前命令为 `discover`、`inspect`、`connect`、`disconnect`、`info`、`read`、`read_ranges`、`verify`、`prepare`、`execute`、`discard`、`control`，以及 `rtt_start`、`rtt_stop`、`rtt_pause`、`rtt_resume`、`rtt_status`、`rtt_send`、`rtt_record` 和 `watch_start`、`watch_pause`、`watch_resume`、`watch_stop`、`watch_status`。`cancel` 由输入线程处理，不排在正在执行的长任务之后；`shutdown` 在空闲时停止采集、关闭 Session 后退出。
+目前命令为 `discover`、`inspect`、`connect`、`disconnect`、`info`、`read`、`read_ranges`、`verify`、`prepare`、`execute`、`discard`、`control`，以及 `rtt_start`、`rtt_stop`、`rtt_pause`、`rtt_resume`、`rtt_status`、`rtt_send`、`rtt_record` 和 `watch_start`、`watch_pause`、`watch_resume`、`watch_stop`、`watch_status`，以及 `core_snapshot`、`read_mmio`。`cancel` 由输入线程处理，不排在正在执行的长任务之后；`shutdown` 在空闲时停止采集、关闭 Session 后退出。
 
 客户端任一时刻只允许一个有限任务。RTT 启动请求返回后持续在 worker 空闲时轮询，不占用客户端 busy；无任务 ID 的 `rtt_*` 事件通过 `WorkerClient.rtt_event` 分发。stdout 由独立输出线程写入，最多暂存 256 个 RTT 数据事件，消费者过慢时汇总显示缺口，不丢命令结果；本地记录先于事件交付。启动只枚举探针，加载设置或项目配置都不会连接目标。工作进程保有连接，修改探针、芯片、时钟、Pack 或复位设置需要断开后重新连接。
 
@@ -104,6 +109,14 @@ Flash 编程只使用 sector 策略，不允许 `auto` 隐式选择全擦。`kee
 
 前台任务与 RTT 使用同一组暂停命令。`execute` 成功后停在 `paused`/`target_written`，界面重新读取 ELF 并比较 SHA256：没变就继续，变了就重新解析并开始新的采样。其余任务成功后自动继续，失败或取消停在 `operation_failed`。传输错误进入 `waiting`，采样本身不重连；`connect`、`disconnect` 结束采样。记录由界面进程的后台线程写出，与显示历史的上限无关。
 
+## 故障与寄存器
+
+字段、样例和格式见 [故障与寄存器接口](fault-api.md)，界面见 [桌面界面设计](ui-design.md#诊断页)。分工与变量观察相同：worker 只做必须访问目标的读取，分析、回溯、反汇编、SVD 解析和文件都在界面进程的后台线程完成，worker 不读 ELF，也不读 SVD。
+
+`core_snapshot` 在 worker 中读取内核寄存器、系统控制块（有安全扩展时另读非安全别名）、每个栈指针向上的一段栈、PC 附近的代码和向量表；需要时暂停 CPU，读完只恢复自己暂停的。读不到的寄存器记下原因（CPU 未暂停、没有安全权限、出错），不算失败。界面把快照交给 `core/fault.py` 分析：先按 CFSR、HFSR、ICSR 和 EXC_RETURN 判断种类和异常，再由 `core/unwind.py` 按 ELF 的 CFI 逐帧回溯。每一帧带依据（当前 PC、异常栈帧、哪个函数的 CFI、返回地址在哪里），回溯停止时写明原因；没有 CFI 或栈内容不够时就停，不凭栈中像返回地址的值猜测。ELF 核对比较快照中的向量表和代码与 ELF 的加载内容。
+
+`read_mmio` 用指定宽度逐个读取寄存器，不暂停 CPU，单个失败写在结果里。读哪些由界面按 SVD 决定：只写的不读，有读取副作用的经用户确认后才读。两个命令都排在前台任务中，执行前后与 `read` 一样暂停和恢复 RTT、变量采样。窗口以附加方式连接，不复位、不暂停目标，以免破坏故障现场。
+
 ## pyOCD 适配与取消边界
 
 pyOCD 当前固定为 0.45.1。Session 显式设置 `auto_unlock=False`、`resume_on_disconnect=False`、`dap_protocol="swd"`，关闭寄存器与内存缓存、禁止从 ELF 替代真实读回，并禁用项目配置自动加载。会话的项目目录为空的临时目录，避免隐式执行工作目录下的 `pyocd_user.py`。
@@ -130,6 +143,6 @@ OpenOCD 应实现相同后端契约，由适配器管理其进程与 Tcl 通道�
 
 ## 验证与发行边界
 
-自动化测试覆盖真实 Session 选项与精确探针匹配、探针驱动注册表（驱动隔离、缺少 J-Link 软件库、重复序列号、占用与目标连接失败的错误码）、新旧发现格式与旧 worker 兼容、非法地址与配置区、稀疏 HEX、ELF 物理加载段、固件快照、擦除预览、未覆盖数据保留、查空、读写校验、取消边界、页缓冲布局、进程协议与 `--worker` 入口、Qt 操作流程、拖放、文件更新检测、设置与布局，以及 RTT 环形回绕、短写、跨包解码、重定位、重连、记录和背压，RTT 终端的拼行、过滤、导出、发送队列、日志文件设置与保存开关、完整日志导出和整窗流程；以及 HEX 解析与写出、备份写出与完整性检查、`read_ranges`、恢复计划与读回校验、比对算法与报告、多镜像重叠与烧录，备份、比对和多镜像的整窗流程；以及 ELF 索引与搜索、表达式解析与解码、采样节拍与合并发送、前台任务前后的暂停与继续、记录格式，变量页与整窗流程。测试不连接真实硬件。
+自动化测试覆盖真实 Session 选项与精确探针匹配、探针驱动注册表（驱动隔离、缺少 J-Link 软件库、重复序列号、占用与目标连接失败的错误码）、新旧发现格式与旧 worker 兼容、非法地址与配置区、稀疏 HEX、ELF 物理加载段、固件快照、擦除预览、未覆盖数据保留、查空、读写校验、取消边界、页缓冲布局、进程协议与 `--worker` 入口、Qt 操作流程、拖放、文件更新检测、设置与布局，以及 RTT 环形回绕、短写、跨包解码、重定位、重连、记录和背压，RTT 终端的拼行、过滤、导出、发送队列、日志文件设置与保存开关、完整日志导出和整窗流程；以及 HEX 解析与写出、备份写出与完整性检查、`read_ranges`、恢复计划与读回校验、比对算法与报告、多镜像重叠与烧录，备份、比对和多镜像的整窗流程；以及 ELF 索引与搜索、表达式解析与解码、采样节拍与合并发送、前台任务前后的暂停与继续、记录格式，变量页与整窗流程；以及故障分析的六个样例场景与构造的栈帧、CFI 回溯与停止原因、快照文件、SVD 解析（含 nrf54l15.svd）、快照的暂停与恢复规则、外设读取的检查与单项失败，诊断页与整窗流程。测试不连接真实硬件。
 
 当前仍需用真实探针验证 nRF54L15 的双缓冲烧录（调整后的缓冲区）、全擦及配置区影响、读写一致性、不同 SWD 时钟、复位线、USB 断开、受保护目标连接失败行为；J-Link 的发现、连接、烧录、RTT、占用报错文本和未装软件库的提示也都还没有实机验证。备份、恢复、芯片比对和多镜像烧录同样只在模拟后端上验证，见 [开发计划](development-plan.md#f2-完成清单)。发行前记录探针型号、DAPLink 固件、芯片修订与依赖版本；版本锁文件是开发环境快照，不代表已经完成硬件认证。

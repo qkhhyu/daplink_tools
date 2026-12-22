@@ -259,7 +259,7 @@ nrf54l15.svd 中有 183 个外设、129 处 `derivedFrom`、201 个簇、158 个
 
 ## 界面
 
-- 新增诊断功能，分“故障”和“外设”两部分；放在一个页面还是两个页面，在批次 B 按导航栏的空间决定，写入 [桌面界面设计](ui-design.md)。
+- 新增诊断功能，分“故障”和“外设”两部分。批次 B 按导航栏的空间决定放在一个“诊断”页（导航第 9 项，Ctrl+9），用页内的分段切换；导航栏放不下第十项。布局和交互见 [桌面界面设计](ui-design.md#诊断页)。
 - 故障：“读取快照”，选项“读取后保持暂停”（默认不勾）和栈读取长度；ELF 与变量页、RTT 页共用。报告依次显示结论与位置、故障寄存器逐位、异常栈帧、回溯（每一帧可以展开依据）、ELF 核对和读不到的寄存器。可以保存快照、打开快照（离线分析）和导出文本报告。
 - 外设：SVD 来源（目标自带或文件）、外设列表（可搜索）、寄存器表（地址、读到的值、复位值）和字段解码（枚举名）。“读取”读当前外设中可读的寄存器；有读取副作用的寄存器单独确认。
 - 已连接的 worker 缺少能力时，不能读取快照或外设，但可以打开快照文件和 SVD。
@@ -303,8 +303,20 @@ worker（模拟后端）：core_snapshot 的暂停和恢复规则（运行中、
 | 批次 | 内容 | 状态 |
 | --- | --- | --- |
 | A 契约（本文） | 接口、样例、示例 SVD | 完成（2026-12-21） |
-| B 实现 | 后端：`core/fault.py`、`core/unwind.py`、`core/svd.py`，service 与 worker 的命令，pyOCD 和模拟后端的寄存器读取。界面：诊断功能 | 未开始 |
-| C 接通 | 模拟模式端到端：故障场景 → 读取快照 → 报告 → 保存 → 离线打开；读取外设 | 未开始 |
-| D 验证 | 完整回归；更新 README、architecture、ui-design、development-plan；截图；记录实机待验证项 | 未开始 |
+| B 实现 | 后端：`core/fault.py`、`core/unwind.py`、`core/svd.py`、`core/diagnostics.py`，service 与 worker 的命令，pyOCD 和模拟后端的寄存器读取。界面：诊断页（`ui/diagnostics_page.py`） | 完成（2026-12-22） |
+| C 接通 | 模拟模式端到端：故障场景 → 读取快照 → 报告 → 保存 → 离线打开；读取外设 | 完成（2026-12-22，模拟模式） |
+| D 验证 | 完整回归；更新 README、architecture、ui-design、development-plan；截图；记录实机待验证项 | 模拟部分完成（2026-12-22）；实机见下 |
 
 提交仍按后端、界面、文档分开。
+
+## 实机待验证
+
+以下在模拟后端和离线样例上已有测试，真实硬件上还没有验证：
+
+- nRF54L15（Cortex-M33，有安全扩展和 FPU）上的 `core_snapshot`：暂停、读取、恢复的总用时；`read_core_registers_raw` 能否读出全部名字（msp_s、psp_s、msp_ns、psp_ns、msplim_s、psplim_s），读不到的是否落在 `unreadable`；`security_state` 是否与 DHCSR、EXC_RETURN 一致。
+- 没有安全调试权限的会话（非安全调试、APPROTECT 部分开放）：标准地址读到的是否为非安全视图，SFSR、SFAR、非安全别名的读取结果。pyOCD 后端目前只把 `TransferFaultError` 报为 `bus_fault`，不会产生 `secure`；需要确认真实情况下的异常类型，再决定是否区分。
+- 真实故障固件：除零、非对齐访问、访问未映射地址（精确与非精确 BusFault）、栈溢出（MSPLIM）、FPU 打开时的扩展栈帧（FPCCR.LSPEN、TS），回溯与 `addr2line`、IDE 调用栈对照；锁死时的读取。
+- 运行中目标的暂停与恢复：读完后固件是否继续正常运行（看门狗、外设 DMA、RTT 输出），`keep_halted` 后在设备页恢复。
+- `read_mmio`：外设未上电或没有时钟时是否报 `bus_fault`；8、16 位访问在 nRF54L15 外设上的行为；读取 1,024 个寄存器（如 GLOBAL_ICACHEDATA_S 的一半）的用时；FICR、UICR 等不在内存图中的地址。
+- 目标自带 SVD：连接真实 nRF54L15 时 `info.svd` 是否为 `nrf54l15.svd`（取自 pyOCD 目标的 `_svd_location`，内部属性，pyOCD 升级时要核对）；其它目标没有 SVD 时为 null。
+- 与 RTT、变量采样同时进行时，前后的暂停与恢复；以上流程在 J-Link 上的表现。

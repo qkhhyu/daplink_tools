@@ -5,6 +5,7 @@ import time
 import traceback
 from tempfile import TemporaryDirectory
 
+from daplink_tools.core.diagnostics import MmioFault
 from daplink_tools.core.models import (
     STORAGE_CAPABILITIES,
     ConnectionConfig,
@@ -246,9 +247,22 @@ class PyOcdBackend:
                 "control",
                 "rtt",
                 "watch",
+                "core_snapshot",
+                "read_mmio",
                 *STORAGE_CAPABILITIES,
             ],
+            "svd": self._svd(),
         }
+
+    def _svd(self) -> dict | None:
+        """The SVD pyOCD ships for this target (docs/fault-api.md#来源), read by the window from the same zip."""
+        import zipfile
+
+        location = getattr(self.target, "_svd_location", None)
+        member = getattr(location, "filename", None)
+        if isinstance(member, zipfile.ZipExtFile) and str(member.name).lower().endswith(".svd"):
+            return {"source": "pyocd", "name": str(member.name).rsplit("/", 1)[-1]}
+        return None
 
     def erase_units(self, address: int, length: int) -> list[EraseUnit]:
         units = []
@@ -312,6 +326,44 @@ class PyOcdBackend:
 
     def halt(self) -> None:
         self.target.halt()
+
+    def core_info(self) -> dict:
+        from pyocd.coresight.core_ids import CoreArchitecture
+
+        core = self.target.selected_core
+        architecture = {
+            CoreArchitecture.ARMv6M: "ARMv6-M",
+            CoreArchitecture.ARMv7M: "ARMv7-M",
+            CoreArchitecture.ARMv8M_BASE: "ARMv8-M Baseline",
+            CoreArchitecture.ARMv8M_MAIN: "ARMv8-M Mainline",
+        }.get(core.architecture, str(core.architecture))
+        if architecture == "ARMv8-M Mainline" and tuple(core.architecture_version) >= (8, 1):
+            architecture = "ARMv8.1-M Mainline"
+        return {
+            "name": core.name,
+            "architecture": architecture,
+            "security_extension": bool(getattr(core, "has_security_extension", False)),
+            "fpu": bool(core.has_fpu),
+        }
+
+    def read_core_registers(self, names: list[str]) -> list[int]:
+        return [int(value) for value in self.target.read_core_registers_raw(names)]
+
+    def read_mmio(self, address: int, width: int) -> int:
+        from pyocd.core.exceptions import TransferFaultError
+
+        try:
+            return int(self.target.read_memory(address, width))
+        except TransferFaultError as exc:
+            raise MmioFault() from exc
+
+    def security_state(self) -> str | None:
+        from pyocd.core.target import Target
+
+        core = self.target.selected_core
+        if not getattr(core, "has_security_extension", False):
+            return None
+        return "secure" if core.get_security_state() == Target.SecurityState.SECURE else "nonsecure"
 
     def _prepare_flash(self, ctx: OperationContext) -> None:
         """Give every flash algorithm page buffers it can really use.

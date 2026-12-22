@@ -335,6 +335,19 @@ QHeaderView::section {
     padding: 6px 8px; font-size: 12px; font-weight: 600;
 }
 QTableCornerButton::section { background: $surface_alt; border: none; }
+QTreeView {
+    background: $surface; alternate-background-color: $surface_alt; border: 1px solid $border;
+    border-radius: 10px; selection-background-color: $accent_soft; selection-color: $text; show-decoration-selected: 1;
+}
+QTreeView::item { min-height: 24px; border: none; padding: 0 4px; }
+QTreeView::item:hover { background: $surface_hover; }
+QTreeView::item:selected { background: $accent_soft; color: $text; }
+QTreeView::branch { background: transparent; }
+QTreeView::branch:hover { background: $surface_hover; }
+QTreeView::branch:selected { background: $accent_soft; }
+QTreeView::branch:has-children:closed { image: url($branch_closed); }
+QTreeView::branch:has-children:open { image: url($branch_open); }
+QTreeView[flat="true"] { border: none; border-radius: 0; background: transparent; }
 QListWidget#recentList { background: transparent; border: none; }
 QListWidget#recentList::item { padding: 7px 10px; border-radius: 8px; color: $text; }
 QListWidget#recentList::item:hover { background: $surface_hover; }
@@ -412,7 +425,9 @@ QPushButton[variant="toggle"]:disabled { background: transparent; color: $text_m
 QPushButton[variant="toggle"]:checked:disabled { background: $surface_alt; color: $text_muted; }
 QPushButton[variant="toggle"][iconOnly="true"] { padding: 6px; }
 QLineEdit#rttInput { font-family: $mono_font; }
-QWidget#rttSettingsBody, QWidget#watchPanelBody { background: transparent; }
+QWidget#rttSettingsBody, QWidget#watchPanelBody, QWidget#diagReportBody, QWidget#diagPanelBody {
+    background: transparent;
+}
 QSplitter#watchSplit::handle { background: transparent; }
 QSplitter#watchSplit::handle:vertical { height: 14px; }
 QListView#watchCompleter {
@@ -461,6 +476,8 @@ def stylesheet(theme: Theme) -> str:
         mono_font=MONO_FONT,
         arrow=_asset("chevron", '<path d="m6 9 6 6 6-6"/>', theme.text_muted),
         arrow_disabled=_asset("chevron", '<path d="m6 9 6 6 6-6"/>', theme.border_strong),
+        branch_closed=_asset("branch-closed", '<path d="m10 8 4 4-4 4"/>', theme.text_muted),
+        branch_open=_asset("branch-open", '<path d="m8 10 4 4 4-4"/>', theme.text_muted),
         check=_asset("check", '<path d="m5 12.5 4.5 4.5L19 7"/>', theme.accent_text, 3),
         menu_check=_asset("check", '<path d="m5 12.5 4.5 4.5L19 7"/>', theme.accent, 3),
         console_bg=CONSOLE["background"],

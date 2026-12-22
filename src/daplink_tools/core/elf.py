@@ -134,6 +134,13 @@ class _Index:
     files: dict[int, list[str]] = field(default_factory=dict)  # unit offset -> file names, line-table order
     line_version: dict[int, int] = field(default_factory=dict)
     places: list[tuple[int, int, str]] | None = None  # (address, size, name), for symbolize()
+    # Code, built on first use (docs/fault-api.md#回溯): functions, line rows, call frames, contents.
+    code: list[tuple[int, int, str]] | None = None  # (start, size, name) of the functions
+    rows: list[tuple[int, int, int, str, int]] | None = None  # (address, order, sequence end, file, line)
+    frames: list[tuple[int, int, int, list]] | None = None  # (start, end, return column, rows) per FDE
+    frame_starts: list[int] = field(default_factory=list)
+    loads: list[tuple[int, bytes]] | None = None  # (address, bytes): the load image, and code run from RAM
+    text: list[tuple[int, int]] | None = None  # (start, end) of the executable sections
 
 
 _cache: OrderedDict[str, _Index] = OrderedDict()
@@ -645,6 +652,204 @@ class ElfFile:
         if not start <= address < start + size:
             return None
         return name if address == start else f"{name}+0x{address - start:X}"
+
+    # --- code (docs/fault-api.md#回溯) ---------------------------------------------------------------
+
+    def function_at(self, address: int) -> tuple[str, int] | None:
+        """(name, start) of the function of the symbol table that contains ``address``.
+
+        Thumb function symbols carry bit 0; it is cleared. Of several names at one address (aliases), a
+        global one wins over a weak one, then over a local one.
+        """
+        index = self._index
+        with index.lock:
+            if index.code is None:
+                rank = {"global": 0, "weak": 1, "local": 2}
+                best: dict[int, tuple] = {}
+                for symbol in index.symbols:
+                    if symbol.kind != "function" or not symbol.size:
+                        continue
+                    start = symbol.address & ~1
+                    key = (rank.get(symbol.binding, 3), symbol.name)
+                    if start not in best or key < best[start][0]:
+                        best[start] = (key, symbol.size, symbol.name)
+                index.code = sorted((start, size, name) for start, (_, size, name) in best.items())
+            code = index.code
+        position = bisect.bisect_right(code, (address, float("inf"), "")) - 1
+        if position < 0:
+            return None
+        start, size, name = code[position]
+        return (name, start) if start <= address < start + size else None
+
+    def line_at(self, address: int) -> tuple[str, int] | None:
+        """(file, line) of ``address``. Of the statement rows (is_stmt) at the nearest address at or below
+        it, the last one, as GDB does (docs/watch-api.md#elf); only from a sequence that covers it."""
+        index = self._index
+        if index.dwarf is None or not index.lines:
+            return None
+        with index.lock:
+            if index.rows is None:
+                try:
+                    index.rows = self._line_rows()
+                except Exception:
+                    index.rows = []  # A damaged line table: no lines, the rest still works.
+            rows = index.rows
+        position = bisect.bisect_right(rows, (address, float("inf"))) - 1
+        for candidate in range(position, max(position - 64, -1), -1):
+            start, _, end, file, line = rows[candidate]
+            if start <= address < end:
+                return file, line
+        return None
+
+    def _line_rows(self) -> list[tuple[int, int, int, str, int]]:
+        dwarf, rows, order = self._index.dwarf, [], 0
+        for unit in dwarf.iter_CUs():
+            program = dwarf.line_program_for_CU(unit)
+            if program is None:
+                continue
+            first = 1 if program["version"] < 5 else 0  # The line table's own version decides.
+            names = [_basename(_text(entry.name)) for entry in program["file_entry"]]
+            pending: list[tuple[int, int, str, int]] = []
+            for entry in program.get_entries():
+                state = entry.state
+                if state is None:
+                    continue
+                if state.end_sequence:
+                    rows.extend(
+                        (address, number, state.address, file, line)
+                        for address, number, file, line in pending
+                    )
+                    pending = []
+                elif state.is_stmt:
+                    position = state.file - first
+                    name = names[position] if 0 <= position < len(names) else ""
+                    pending.append((state.address, order, name, state.line))
+                    order += 1
+        rows.sort()
+        return rows
+
+    def call_frame(self, address: int) -> dict | None:
+        """The CFI that applies at ``address`` (``.debug_frame``, else ``.eh_frame``), or None.
+
+        ``{"start", "cfa": (register, offset) or None, "rules": {register: rule}, "ra": column}``. A rule is
+        ``("offset", n)`` (saved at CFA + n), ``("val_offset", n)``, ``("register", r)``, ``("same",)``,
+        ``("undefined",)`` or ``("unsupported",)``. DWARF numbers the ARM core registers 0–15 (13 is SP).
+        """
+        index = self._index
+        if index.dwarf is None or not index.cfi:
+            return None
+        with index.lock:
+            if index.frames is None:
+                try:
+                    index.frames = self._frames()
+                except Exception:
+                    index.frames = []
+                index.frame_starts = [start for start, _, _, _ in index.frames]
+            frames, starts = index.frames, index.frame_starts
+        position = bisect.bisect_right(starts, address) - 1
+        if position < 0:
+            return None
+        start, end, column, rows = frames[position]
+        if not start <= address < end:
+            return None
+        row = next((row for row in reversed(rows) if row[0] <= address), None)
+        if row is None:
+            return None
+        return {"start": start, "cfa": row[1], "rules": dict(row[2]), "ra": column}
+
+    def _frames(self) -> list[tuple[int, int, int, list]]:
+        from elftools.dwarf.callframe import FDE, RegisterRule
+
+        dwarf = self._index.dwarf
+        if dwarf.has_CFI():
+            entries = dwarf.CFI_entries()
+        elif dwarf.has_EH_CFI():
+            entries = dwarf.EH_CFI_entries()
+        else:
+            return []
+        kinds = {
+            RegisterRule.OFFSET: "offset",
+            RegisterRule.VAL_OFFSET: "val_offset",
+            RegisterRule.REGISTER: "register",
+            RegisterRule.SAME_VALUE: "same",
+            RegisterRule.UNDEFINED: "undefined",
+        }
+        frames = []
+        for entry in entries:
+            if not isinstance(entry, FDE):
+                continue
+            start = entry["initial_location"]
+            rows = []
+            for row in entry.get_decoded().table:
+                cfa = row.get("cfa")
+                rule = (
+                    (cfa.reg, cfa.offset)
+                    if cfa is not None and cfa.expr is None and cfa.reg is not None
+                    else None
+                )
+                registers = {}
+                for register, saved in row.items():
+                    if isinstance(register, int):
+                        kind = kinds.get(saved.type, "unsupported")
+                        registers[register] = (
+                            (kind, saved.arg) if kind in {"offset", "val_offset", "register"} else (kind,)
+                        )
+                rows.append((row["pc"], rule, registers))
+            frames.append((start, start + entry["address_range"], entry.cie["return_address_register"], rows))
+        frames.sort(key=lambda frame: frame[0])
+        return frames
+
+    def content(self, address: int, length: int) -> bytes | None:
+        """The bytes the ELF places at ``address`` for ``length`` bytes, or None when not wholly covered.
+
+        That is the load image by physical address (what programming writes to Flash), and code linked to
+        run from RAM at its run address.
+        """
+        index = self._index
+        with index.lock:
+            if index.loads is None:
+                self._code_layout()
+            loads = index.loads
+        for start, data in loads:
+            if start <= address and address + length <= start + len(data):
+                return data[address - start : address - start + length]
+        return None
+
+    def is_code(self, address: int) -> bool:
+        """Whether ``address`` lies in an executable section."""
+        index = self._index
+        with index.lock:
+            if index.text is None:
+                self._code_layout()
+            text = index.text
+        return any(start <= address < end for start, end in text)
+
+    def _code_layout(self) -> None:
+        index = self._index
+        loads, text = [], []
+        try:
+            for segment in index.elf.iter_segments():
+                if segment["p_type"] == "PT_LOAD" and segment["p_filesz"]:
+                    loads.append((segment["p_paddr"], segment.data()[: segment["p_filesz"]]))
+            for section in index.elf.iter_sections():
+                flags = section["sh_flags"]
+                if flags & 0x2 and flags & 0x4 and section["sh_type"] != "SHT_NOBITS" and section["sh_size"]:
+                    start = section["sh_addr"]
+                    text.append((start, start + section["sh_size"]))
+                    if not any(
+                        base <= start and start + section["sh_size"] <= base + len(data)
+                        for base, data in loads
+                    ):
+                        loads.append((start, section.data()))  # Run from RAM: copied there at startup.
+        except Exception:
+            pass  # A damaged program header: nothing to compare, no code.
+        merged: list[tuple[int, bytes]] = []
+        for start, data in sorted(loads, key=lambda load: load[0]):
+            if merged and merged[-1][0] + len(merged[-1][1]) == start:
+                merged[-1] = (merged[-1][0], merged[-1][1] + data)  # .rodata, then .data's load copy
+            else:
+                merged.append((start, data))
+        index.loads, index.text = merged, text
 
     # --- types ----------------------------------------------------------------------------------
 

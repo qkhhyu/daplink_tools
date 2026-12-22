@@ -9,6 +9,7 @@ from daplink_tools.backends.base import Backend
 from daplink_tools.rtt.controller import RttController
 
 from .backup import load_backup
+from .diagnostics import read_mmio, take_snapshot
 from .images import image_specs, inspect_images, load_image, load_images
 from .models import (
     MAX_TRANSFER,
@@ -27,7 +28,16 @@ from .sampler import WatchSampler
 
 MAX_READ_RANGES = 256
 # Commands that need the probe to themselves: RTT capture and the variable watch pause around them.
-PAUSING_COMMANDS = {"execute", "control", "read", "read_ranges", "verify", "prepare"}
+PAUSING_COMMANDS = {
+    "execute",
+    "control",
+    "read",
+    "read_ranges",
+    "verify",
+    "prepare",
+    "core_snapshot",
+    "read_mmio",
+}
 RUNNING_STATES = {"RUNNING", "SLEEPING"}  # States read_ranges(halt=true) pauses and resumes afterwards.
 EXECUTE_MESSAGES = {
     "program": "写入及逐字节读回校验通过",
@@ -504,6 +514,10 @@ class OperationService:
             }
         if command == "read_ranges":
             return self.read_ranges(params, ctx)
+        if command == "core_snapshot":
+            return take_snapshot(self.backend, params, ctx)
+        if command == "read_mmio":
+            return read_mmio(self.backend, params, ctx)
         if command == "verify":
             image_set = load_images(image_specs(params))
             for segment in image_set.segments:

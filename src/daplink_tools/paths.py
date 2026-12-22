@@ -28,3 +28,8 @@ def default_backup_dir() -> Path:
 def default_watch_dir() -> Path:
     """Variable watch records (docs/watch-api.md#记录); created when the first record starts."""
     return tool_root() / "watch"
+
+
+def default_snapshot_dir() -> Path:
+    """Fault snapshots (docs/fault-api.md#快照文件); created when the first snapshot is saved."""
+    return tool_root() / "snapshots"

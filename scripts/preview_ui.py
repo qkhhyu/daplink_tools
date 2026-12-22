@@ -26,10 +26,10 @@ def main() -> int:
     parser.add_argument("--theme", choices=["light", "dark", "both"], default="both")
     parser.add_argument(
         "--only",
-        choices=["all", "rtt", "probes", "storage", "watch"],
+        choices=["all", "rtt", "probes", "storage", "watch", "fault"],
         default="all",
         help="capture only the RTT page, the probe list in the simulated probe scenarios, "
-        "backups, comparisons and several images, or the variable page",
+        "backups, comparisons and several images, the variable page, or the diagnostics page",
     )
     parser.add_argument("--native", action="store_true", help="render through the window system")
     args = parser.parse_args()
@@ -45,6 +45,7 @@ def main() -> int:
     from PySide6.QtGui import QPainter
     from PySide6.QtWidgets import QApplication
 
+    from daplink_tools.core.svd import builtin_zip
     from daplink_tools.ui.main_window import PAGES, MainWindow
     from daplink_tools.ui.pages import PlanDialog
     from daplink_tools.ui.watch_page import PLOT
@@ -412,6 +413,67 @@ def main() -> int:
             wait(lambda: idle() and page.snapshot.get("state") == "stopped")
             pump(0.4)
 
+        def fault_states() -> None:
+            """The diagnostics page on the demo target stopped in a UsageFault, in a window of its own."""
+            examples = Path(__file__).resolve().parents[1] / "examples"
+            path = output / f"settings-{mode}-fault.json"
+            path.unlink(missing_ok=True)
+            other = MainWindow(demo=True, settings_path=str(path), demo_scenario="fault")
+            other._set_theme(mode)
+            other.resize(args.width, args.height)
+            other.show()
+
+            def settled() -> bool:
+                return other.client.ready and not other.client.busy and other._flow is None
+
+            def shoot(name: str) -> None:
+                pump()
+                if not other.grab().save(str(output / f"{mode}-{name}.png")):
+                    errors.append(f"could not save {name}")
+
+            try:
+                wait(lambda: settled() and other.connection.probe_count() == 2)
+                page = other.diagnostics
+                page.set_snapshot_dir(str(output / "snapshots"))
+                other._navigate(PAGES.index("diagnostics"))
+                shoot("70-diagnostics-empty")
+                page.set_elf(str(examples / "sample-firmware" / "sample.elf"))
+                wait(lambda: page.elf is not None and page._elf_note == "")
+                other._take_snapshot()
+                wait(lambda: settled() and page.report is not None)
+                page.report_area.verticalScrollBar().setValue(0)
+                shoot("71-fault-report")
+                page.basis_button.setChecked(True)
+                pump(0.2)
+                page.report_area.verticalScrollBar().setValue(page.trace_card.y() - 12)
+                shoot("72-fault-backtrace")
+                page.show_part("peripherals")
+                page.load_svd({"source": "file", "path": str(examples / "sample-device.svd")})
+                wait(lambda: page.svd is not None and page._expanded is not None)
+                page.select_peripheral("TIMER1")
+                wait(lambda: page.peripheral() == "TIMER1" and page._expanded is not None)
+                page.read_button.click()
+                wait(lambda: settled() and "TIMER1" in page._read_at)
+                page.fields_button.setChecked(True)
+                shoot("73-peripherals")
+                if builtin_zip() is not None:
+                    page.fields_button.setChecked(False)
+                    page.load_svd({"source": "pyocd", "name": "nrf54l15.svd"})
+                    wait(lambda: page.svd is not None and page._expanded is not None, timeout=30.0)
+                    page.peripheral_search.setText("timer")
+                    page.select_peripheral("GLOBAL_TIMER00_S")
+                    wait(lambda: page.peripheral() == "GLOBAL_TIMER00_S" and page._expanded is not None)
+                    shoot("74-peripherals-target-svd")
+                page.show_part("fault")
+                page.report_area.verticalScrollBar().setValue(0)
+                other.resize(other.minimumSize())
+                pump(0.6)
+                shoot("75-diagnostics-minimum-size")
+            finally:
+                wait(lambda: not other.client.busy)
+                other.close()
+                pump(0.3)
+
         try:
             wait(lambda: idle() and window.connection.probe_count() == 2)
             if args.only == "rtt":
@@ -425,6 +487,9 @@ def main() -> int:
                 continue
             if args.only == "watch":
                 watch_states()
+                continue
+            if args.only == "fault":
+                fault_states()
                 continue
             window._recent = [str(path) for path in others]
             window.program.set_recent(window._recent)
@@ -510,6 +575,7 @@ def main() -> int:
             probe_states()
             storage_states()
             watch_states()
+            fault_states()
         except TimeoutError as exc:
             errors.append(f"{mode}: {exc}")
         finally:

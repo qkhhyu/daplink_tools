@@ -67,6 +67,8 @@ PATHS = {
     "plus": '<path d="M12 5v14M5 12h14"/>',
     "dock": '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="m17 7-7 7m0-5v5h5"/>',
     "chart": '<path d="M3.5 3.5v17h17"/><path d="m7.5 15 3.5-4.5 3 3 5-6.5"/>',
+    "pulse": '<path d="M2.5 12h4l2.5-6.5 4.5 13 3-8.5 1.5 2h3.5"/>',
+    "capture": '<path d="M4 8h3l1.8-2.5h6.4L17 8h3v11H4z"/><circle cx="12" cy="13.5" r="3.3"/>',
 }
 
 SIZES = (16, 20, 24, 32, 40, 48, 64)
