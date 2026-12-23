@@ -71,11 +71,17 @@ def run(args) -> int:
     from daplink_tools.serialport.manager import SerialManager
 
     from .report import summary_lines
+    from .schema import validate
 
     flow = _read_flow(args.flow)
     if args.no_record and isinstance(flow, dict):
         flow = {**flow, "record": False}  # The report keeps the flow as it ran.
     ports = _ports(args.port)
+    sources = validate(flow)["sources"]  # Reject bad input before opening a probe.
+    serial_sources = {name: source for name, source in sources.items() if source["kind"] == "serial"}
+    bad = sorted(set(ports) - serial_sources.keys())
+    if bad:
+        raise ToolError(f"ports 中的 {'、'.join(bad)} 不是流程的串口来源")
     if args.demo:
         from daplink_tools.backends.demo import DEMO_PROBES, DemoBackend
 
@@ -115,6 +121,8 @@ def run(args) -> int:
                 "connect_mode": "attach",
             }
         )
+        if any(ports.get(name, source["port"]) == "probe" for name, source in serial_sources.items()):
+            service.serial.set_probes(backend.discover()["probes"])
         service.dispatch("connect", config.to_dict(), OperationContext())
         request = {
             "flow": flow,

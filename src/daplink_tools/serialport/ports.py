@@ -82,10 +82,10 @@ def match_probe(serial_number: str | None, probes: list[dict]) -> dict | None:
     """
     if not serial_number:
         return None
-    for probe in probes:
-        if probe.get("serial_number") == serial_number:
-            return {"probe_type": probe.get("probe_type"), "probe_id": serial_number}
-    return None
+    matches = [p for p in probes if p.get("serial_number") == serial_number]
+    if len(matches) != 1 or matches[0].get("instance_count", 1) != 1:
+        return None
+    return {"probe_type": matches[0].get("probe_type"), "probe_id": serial_number}
 
 
 def device_of(entry: dict | None) -> dict:

@@ -42,6 +42,14 @@ def test_check_lists_the_steps_or_says_what_is_wrong(tmp_path, capsys):
     assert main(["check", str(tmp_path / "missing.json")]) == 2
 
 
+def test_invalid_run_is_refused_before_connecting(tmp_path, monkeypatch):
+    from daplink_tools.backends.demo import DemoBackend
+
+    path = write_flow(tmp_path, "boot_check", steps=[])
+    monkeypatch.setattr(DemoBackend, "connect", lambda *_: pytest.fail("invalid flow opened a session"))
+    assert main(["run", str(path), "--demo", "--report-dir", str(tmp_path)]) == 2
+
+
 def test_run_exit_codes_follow_the_result(tmp_path, capsys):
     reports = tmp_path / "reports"
     passed = write_flow(tmp_path, "boot_check")

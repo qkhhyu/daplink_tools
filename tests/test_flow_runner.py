@@ -307,6 +307,25 @@ def test_total_timeout_before_a_step(tmp_path):
     assert statuses(report)[:2] == ["passed", "failed"] and report["steps"][1]["duration_ms"] == 0
 
 
+def test_final_program_must_finish_within_total_timeout(tmp_path):
+    target = SimulatedTarget()
+    target.program_ms = 1500
+    step = {"type": "program", "files": [{"path": "app.hex"}]}
+    report, _, _ = run(flow_of([step], timeout_ms=1000), tmp_path, target)
+    assert outcome(report) == ("failed", "FLOW_TOTAL_TIMEOUT", 0)
+    assert report["steps"][0]["detail"]["verified"] is True
+
+
+def test_incomplete_send_stops_following_steps(tmp_path):
+    target = SimulatedTarget()
+    target.send = lambda *_: {"bytes": 1, "complete": False}
+    steps = [{"type": "send", "source": "rtt", "text": "go"}, {"type": "reset"}]
+    report, _, _ = run(flow_of(steps, {"rtt": {"kind": "rtt"}}), tmp_path, target)
+    assert outcome(report) == ("error", "FLOW_STEP_ERROR", 0)
+    assert statuses(report) == ["failed", "skipped"]
+    assert report["steps"][0]["detail"]["bytes"] == 1
+
+
 def test_total_timeout_during_a_delay(tmp_path):
     flow = flow_of([{"type": "delay", "ms": 5000}], timeout_ms=1000)
     report, _, _ = run(flow, tmp_path)

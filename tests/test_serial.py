@@ -175,6 +175,8 @@ def test_port_entries_sort_naturally_and_match_probes_by_whole_serial():
     assert match_probe("LCKFB-1", probes) == {"probe_type": "cmsisdap", "probe_id": "LCKFB-1"}
     assert match_probe("LCKFB", probes) is None and match_probe("lckfb-1", probes) is None
     assert match_probe(None, probes) is None
+    assert match_probe("LCKFB-1", [{**probes[0], "instance_count": 2}]) is None
+    assert match_probe("LCKFB-1", [*probes, {**probes[0], "probe_type": "jlink"}]) is None
 
 
 def test_open_errors_are_classified_from_pyserial_messages():

@@ -70,6 +70,7 @@
 
 - RTT：worker 已在采集时沿用当前采集，来源中的配置不使用，报告记下实际配置；没有采集时按来源配置启动，流程结束时停止。
 - 串口：端口已由本 worker 打开时沿用（设置不变，报告记下实际设置）；否则按来源配置打开，流程结束时关闭。
+- 多个来源解析到同一端口时共用会话，最后一个来源释放后才关闭流程打开的端口。若探针枚举结果显示序列号冲突，即使只找到一个同号串口，`probe` 也会返回 `FLOW_SOURCE_UNAVAILABLE`，可显式指定端口。
 - 流程打开的采集和端口照常发送 `rtt_*`、`serial_*` 事件，界面的终端页可以看到同样的输出。
 
 ### 步骤
@@ -140,6 +141,8 @@
 - `wait` 超时：`FLOW_MATCH_TIMEOUT`；失败条件满足：`FLOW_FAIL_MATCHED`；超出流程的 `timeout_ms`：当前步骤 `FLOW_TOTAL_TIMEOUT`。
 - RTT 控制块在 `search_timeout_ms` 内找不到、串口打不开或找不到 `probe` 对应的端口：`FLOW_SOURCE_UNAVAILABLE`。
 - 步骤调用的现有命令失败（文件不存在、镜像重叠、校验不一致、复位失败等）：`FLOW_STEP_ERROR`，`detail.error` 带原来的 `code`、`message` 和 `details`。
+- 自动验证要求烧录读回校验通过，且请求的复位必须成功。发送不完整时保留已确认的字节数，终止后续步骤，避免自动重发。最后一个阻塞步骤返回时也检查取消和总超时。
+- 读取目标信息或后台 RTT、变量采样期间丢失连接，同样按 `FLOW_TRANSPORT_ERROR` 结束本次验证。重连后需要重新运行流程。
 - 探针断线：`FLOW_TRANSPORT_ERROR`，worker 与单独执行命令时一样断开会话。
 - 失败后，`on_failure.snapshot` 为 true 且目标仍连接时，读取一次故障快照（`core_snapshot` 的默认参数，读完恢复运行；`on_failure.keep_halted` 为 true 时保持暂停），保存到报告目录，格式与诊断页的快照文件相同，可直接在诊断页打开。快照文件与报告同名，扩展名为 `.snapshot.json`（与诊断页保存的快照相同，诊断页的列表能列出它）。快照本身失败只记在报告里，不改变结果；探针断线（`FLOW_TRANSPORT_ERROR`）时不读快照。
 - 取消：等待中每 50 ms 内检查一次；烧录在现有的安全点停止。当前步骤记为 `cancelled`，其余为 `skipped`，结果为 `cancelled`，不读快照。取消和失败都不自动复位目标。

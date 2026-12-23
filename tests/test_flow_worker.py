@@ -148,6 +148,32 @@ def test_a_serial_source_that_cannot_open_ends_the_run(bench, tmp_path, source, 
     assert message in report["reason"]["message"] and report["steps"][0]["status"] == "skipped"
 
 
+def test_probe_port_refuses_a_serial_number_shared_between_probe_types(bench, tmp_path):
+    serial = bench.backend.config.probe_id
+    bench.service.serial.set_probes(
+        [{"probe_type": kind, "serial_number": serial} for kind in ("cmsisdap", "jlink")]
+    )
+    assert bench.service.serial.ports()["ports"][0]["probe"] is None
+    check = flow(
+        "boot_check",
+        sources={"uart": {"kind": "serial", "port": "probe"}},
+        steps=[{"type": "delay", "ms": 0}],
+    )
+    report = bench.run(check, tmp_path)
+    assert report["reason"]["code"] == "FLOW_SOURCE_UNAVAILABLE"
+    assert not bench.backend.uart.opened
+    assert bench.run(check, tmp_path, ports={"uart": "SIM-UART0"})["result"] == "passed"
+
+
+def test_two_sources_on_one_port_release_the_flow_owned_session(bench, tmp_path):
+    aliases = {"a": {"kind": "serial", "port": "probe"}, "b": {"kind": "serial", "port": "SIM-UART0"}}
+    check = flow("boot_check", sources=aliases, steps=[{"type": "delay", "ms": 0}])
+    report = bench.run(check, tmp_path)
+    assert report["result"] == "passed"
+    assert not bench.backend.uart.opened
+    assert bench.service.serial.status({"port": "SIM-UART0"})["state"] == "closed"
+
+
 def test_the_probe_port_needs_the_connected_probe(tmp_path):
     bench = Bench(probe_id="801000001", probe_type="jlink")  # The demo UART belongs to the CMSIS-DAP probe.
     try:
@@ -167,6 +193,51 @@ def test_rtt_that_is_never_found_is_an_unavailable_source(bench, tmp_path):
     report = bench.run(lost, tmp_path)
     assert report["result"] == "error" and report["reason"]["code"] == "FLOW_SOURCE_UNAVAILABLE"
     assert "未找到有效 RTT 控制块" in report["reason"]["message"]
+
+
+@pytest.mark.parametrize(
+    ("failure", "code"),
+    [
+        (ToolError("reset failed", code="RESET_FAILED"), "FLOW_STEP_ERROR"),
+        (ConnectionError("No ACK"), "FLOW_TRANSPORT_ERROR"),
+    ],
+)
+def test_program_reset_failure_never_passes(bench, tmp_path, monkeypatch, failure, code):
+    image = tmp_path / "firmware.bin"
+    image.write_bytes(b"\xaa\xbb")
+    step = {"type": "program", "files": [{"path": str(image), "base_address": 0}], "reset_before": False}
+    original = bench.backend.control
+
+    def control(action, reset_type):
+        if action == "reset":
+            raise failure
+        return original(action, reset_type)
+
+    monkeypatch.setattr(bench.backend, "control", control)
+    report = bench.run(flow("boot_check", sources={}, steps=[step], on_failure={"snapshot": False}), tmp_path)
+    assert report["result"] == "error" and report["reason"]["code"] == code
+    assert report["steps"][0]["detail"]["error"]["message"] == str(failure)
+    assert bench.backend.connected == (code != "FLOW_TRANSPORT_ERROR")
+
+
+def test_transport_error_while_reading_environment_stops_before_steps(bench, tmp_path, monkeypatch):
+    def lost():
+        raise ConnectionError("No ACK")
+
+    monkeypatch.setattr(bench.backend, "info", lost)
+    report = bench.run(flow("boot_check", sources={}, steps=[{"type": "reset"}]), tmp_path)
+    assert report["reason"]["code"] == "FLOW_TRANSPORT_ERROR"
+    assert report["steps"][0]["status"] == "skipped" and not bench.backend.connected
+
+
+def test_background_transport_loss_stops_flow(bench, tmp_path, monkeypatch):
+    def lose_probe():
+        raise ConnectionError("No ACK")
+
+    monkeypatch.setattr(bench.backend, "rtt_tick", lose_probe)
+    report = bench.run(flow("match_timeout", steps=[{"type": "delay", "ms": 50}]), tmp_path)
+    assert report["result"] == "error" and report["reason"]["code"] == "FLOW_TRANSPORT_ERROR"
+    assert report["snapshot"] is None and not bench.backend.connected
 
 
 def test_a_missing_image_is_a_step_error(bench, tmp_path):

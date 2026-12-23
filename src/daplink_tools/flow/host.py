@@ -16,6 +16,7 @@ from pathlib import Path
 from daplink_tools import __version__
 from daplink_tools.core.fault import save_snapshot
 from daplink_tools.core.models import OperationContext, ToolError
+from daplink_tools.serialport.ports import match_probe
 
 from .runner import Chunk
 
@@ -53,6 +54,7 @@ class WorkerFlowHost:
     def __init__(self, service, ctx: OperationContext, transport_lost, ports: dict | None = None):
         self.service = service
         self.backend = service.backend
+        self._connection = self.backend.config
         self.ctx = ctx
         self._transport_lost = transport_lost
         self.ports = dict(ports or {})
@@ -69,6 +71,13 @@ class WorkerFlowHost:
 
     def check_cancel(self) -> None:
         self.ctx.check_cancel()
+        self._check_connection()
+
+    def _check_connection(self) -> None:
+        # Background sampling can consume a transport exception and RTT can reattach.
+        # A single verification report must never span two target sessions.
+        if not self.backend.connected or self.backend.config is not self._connection:
+            raise ConnectionError(self.service.rtt.error or "验证期间目标会话已断开或更换")
 
     def is_transport_error(self, error: BaseException) -> bool:
         return isinstance(error, Exception) and self._transport_lost(self.backend, error)
@@ -138,6 +147,17 @@ class WorkerFlowHost:
     def _probe_port(self, name: str) -> str:
         """The connected probe's virtual serial port: the port whose USB serial number is the probe's."""
         probe_id = self.backend.config.probe_id if self.backend.config else ""
+        probes = self.service.serial.probes
+        # USB serial descriptors carry no probe type. If discovery knows of multiple
+        # candidates, require an explicit port even when there is only one COM device.
+        if any(p.get("serial_number") == probe_id for p in probes):
+            match = match_probe(probe_id, probes)
+            if not match or match["probe_type"] != self.backend.config.probe_type:
+                raise ToolError(
+                    f"串口来源 {name}：无法按序列号 {probe_id} 唯一确定当前探针，请明确指定串口。",
+                    code=UNAVAILABLE,
+                    details={"source": name, "port": "probe", "probe_id": probe_id},
+                )
         try:
             ports = self.service.serial.ports().get("ports") or []
         except ToolError as exc:
@@ -210,7 +230,9 @@ class WorkerFlowHost:
                 info["record_files"] = [native(path) for path in stopped.get("record_files") or []]
             infos[name] = info
         serial, self._serial = self._serial, {}
-        for name, (session, opened, tap) in serial.items():
+        # Several source names may resolve to one port. Release the opening reference
+        # last so its close request runs only after all aliases have let go.
+        for name, (session, opened, tap) in reversed(serial.items()):
             if tap in session.taps:
                 session.taps.remove(tap)
             self.service.serial.release(session, close=opened)
@@ -241,9 +263,11 @@ class WorkerFlowHost:
         deadline = time.monotonic() + max(0.0, timeout)
         chunks: list[Chunk] = []
         while True:
+            self._check_connection()
             due = self.service.wait_timeout()
             if due is not None and due <= 0:
                 self.service.poll()
+                self._check_connection()
                 due = self.service.wait_timeout()
                 if self._rtt is not None and self.service.rtt.address is not None:
                     self._rtt_address = self.service.rtt.address
@@ -272,7 +296,7 @@ class WorkerFlowHost:
             "run_after": run_after,
         }
         plan = self.service.dispatch("prepare", params, self.ctx)
-        result = self.service.dispatch("execute", {"token": plan["token"]}, self.ctx)
+        result = self.service.dispatch("execute", {"token": plan["token"], "require_reset": True}, self.ctx)
         return {
             "files": [
                 {"size": image["size"], "sha256": image["sha256"]} for image in plan.get("images") or []

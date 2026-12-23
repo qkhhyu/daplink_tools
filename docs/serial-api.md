@@ -55,7 +55,7 @@
 ```
 
 - `kind`：`usb`（有 USB VID/PID）、`simulated`（模拟模式的端口）或 `other`（主板串口、虚拟串口对等）。
-- `probe`：端口的 USB 序列号与 worker 最近一次 `discover` 找到的某个探针的完整序列号相同（DAPLink 的虚拟串口与探针是同一个 USB 设备）时，给出该探针的 `probe_type` 和 `probe_id`；否则为 null。只比较完整序列号，不按前缀或描述猜测。
+- 仅当端口的 USB 序列号与最近一次 `discover` 找到的唯一一台探针的完整序列号一致时，`probe` 才给出该探针的 `probe_type` 和 `probe_id`。不同类型探针同号、同类型多台设备同号或无匹配时返回 null。
 - `open`：本 worker 已打开该端口。
 - 端口按名称中的数字排序（COM3 在 COM25 之前）。列出端口不打开端口。
 - 模拟模式（`--demo`）只列出一个模拟端口 `SIM-UART0`，不访问真实串口。它的 USB 序列号与模拟 CMSIS-DAP 探针相同，输出跟随模拟目标：复位后开始运行时打印启动行，收到的每一行按样例 `simulated_port` 的规则回应一行。

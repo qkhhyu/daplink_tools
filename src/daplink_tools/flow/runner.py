@@ -154,8 +154,12 @@ class FlowRunner:
         ]
         environment, outcome, snapshot = {}, None, None
         try:
-            environment = self._environment()
-            outcome = self._open_sources(directory)
+            try:
+                environment = self._environment()
+            except Exception as exc:
+                outcome = self._start_failure(exc)
+            else:
+                outcome = self._open_sources(directory)
             if outcome is None:
                 outcome = self._run_steps()
             for entry in self._entries:
@@ -221,7 +225,9 @@ class FlowRunner:
     def _environment(self) -> dict:
         try:
             environment = self.host.environment()
-        except Exception:
+        except Exception as exc:
+            if self._transport(exc):
+                raise
             return {}
         return dict(environment) if isinstance(environment, dict) else {}
 
@@ -304,6 +310,12 @@ class FlowRunner:
                 outcome = self._total_timeout(detail)
             else:
                 outcome = self._HANDLERS[step["type"]](self, step, start, detail)
+                if outcome is None and index == len(self._entries) - 1:
+                    # Blocking steps return at a safe point. There is no next step to check
+                    # the deadline or cancellation after the last one.
+                    host.check_cancel()
+                    if host.monotonic() > self._total + EPSILON:
+                        outcome = self._total_timeout(detail)
         except Exception as exc:
             outcome = self._step_failure(exc, detail)
         if outcome is None:
@@ -358,6 +370,8 @@ class FlowRunner:
         detail["verified"] = result.get("verified")
         detail["run_after"] = step["run_after"]
         detail["state"] = result.get("state")
+        if detail["verified"] is not True:
+            raise ToolError("烧录未确认读回校验通过")
         return None
 
     def _reset(self, step: dict, start: float, detail: dict) -> _Outcome | None:
@@ -451,10 +465,12 @@ class FlowRunner:
             detail[key] = shown
             raise
         result = result if isinstance(result, dict) else {}
-        written = result.get("bytes", len(data))
+        written = result.get("bytes", 0)
         detail["bytes"] = written
         detail[key] = shown
-        detail["complete"] = bool(result.get("complete", written == len(data)))
+        detail["complete"] = result.get("complete") is True and written == len(data)
+        if not detail["complete"]:
+            raise ToolError(f"来源 {source} 发送不完整：已确认写出 {written}/{len(data)} 字节")
         return None
 
     def _delay(self, step: dict, start: float, detail: dict) -> _Outcome | None:
