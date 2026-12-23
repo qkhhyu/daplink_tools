@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import glob
 import os
 import re
 import shutil
@@ -22,8 +23,6 @@ from daplink_tools.backends.demo_gdb import (
     port_in_use,
 )
 from daplink_tools.core.models import ConnectionConfig
-
-ARM_GDB = r"C:\Program Files (x86)\Arm GNU Toolchain arm-none-eabi\14.3 rel1\bin\arm-none-eabi-gdb.exe"
 
 
 def wait_for(condition, timeout: float = 5.0) -> bool:
@@ -234,9 +233,20 @@ def test_stop_drops_clients_and_can_repeat(server, backend):
 
 
 def _arm_gdb() -> str | None:
-    if os.path.isfile(ARM_GDB):
-        return ARM_GDB
-    return shutil.which("arm-none-eabi-gdb")
+    """arm-none-eabi-gdb from DAPLINK_TEST_ARM_GDB, PATH or the Arm GNU Toolchain install folders."""
+    explicit = os.environ.get("DAPLINK_TEST_ARM_GDB", "").strip()
+    if explicit:
+        return explicit if os.path.isfile(explicit) else None
+    found = shutil.which("arm-none-eabi-gdb")
+    if found:
+        return found
+    roots = {os.environ.get(name) for name in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432")}
+    for root in sorted(root for root in roots if root):
+        pattern = os.path.join(root, "Arm GNU Toolchain arm-none-eabi", "*", "bin", "arm-none-eabi-gdb.exe")
+        installed = sorted(glob.glob(pattern), reverse=True)  # The newest release first
+        if installed:
+            return installed[0]
+    return None
 
 
 @pytest.mark.skipif(_arm_gdb() is None, reason="arm-none-eabi-gdb is not installed")

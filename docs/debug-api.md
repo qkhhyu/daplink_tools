@@ -210,7 +210,7 @@ openocd -s <脚本目录> -f interface/cmsis-dap.cfg -c "adapter serial <probe_i
 - 启动时 RTT 或变量采样在进行：确认后先停止它们再启动。GDB 服务运行时窗口显示横幅“GDB 服务正在使用目标”，其它页面需要目标的操作不可用并说明原因；文件比对、打开快照等离线功能不受影响。有客户端连接时断开连接或关闭窗口要确认。
 - 连接设置增加“后端：pyOCD / OpenOCD”。选 OpenOCD 时，本机设置中填写程序位置、接口配置、目标配置和额外命令，显示检测到的版本。能力不足的功能按 `capabilities` 禁用并写明原因。
 - OpenOCD 后端时设备页另有“控制台”：显示进程输出和命令结果，输入框带历史。
-- 实际布局见 [桌面界面设计](ui-design.md#调试服务与-openocd)。本机设置（`settings.local.json` 的 `ui.openocd`）保存程序位置、接口配置、目标配置和额外命令；项目配置的 `connection.openocd` 只保存脚本目录内的相对路径，打开项目配置时其它内容一律忽略。`discover` 带上本机设置的程序位置（`{"openocd": {"executable": …}}`），修改程序位置后自动重新查找。
+- 实际布局见 [桌面界面设计](ui-design.md#调试服务与-openocd)。本机设置（`settings.local.json` 的 `ui.openocd`）保存程序位置、接口配置、目标配置和额外命令（程序位置在工具根目录内时按相对路径保存，见[路径的保存方式](ui-design.md#路径的保存方式)；配置文件原样保存）；项目配置的 `connection.openocd` 只保存脚本目录内的相对路径，打开项目配置时其它内容一律忽略。`discover` 带上本机设置的程序位置（`{"openocd": {"executable": …}}`），修改程序位置后自动重新查找。
 
 ## 默认选择
 

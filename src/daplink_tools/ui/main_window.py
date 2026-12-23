@@ -63,8 +63,15 @@ from daplink_tools.core.compare import backup_source, chip_source, compare, file
 from daplink_tools.core.images import MAX_IMAGES
 from daplink_tools.core.models import ToolError
 from daplink_tools.core.probes import type_name
-from daplink_tools.paths import default_backup_dir
-from daplink_tools.settings import load_profile, save_profile
+from daplink_tools.paths import (
+    absolute_path,
+    default_backup_dir,
+    folder_from,
+    relative_path,
+    saved_dir,
+    tool_root,
+)
+from daplink_tools.settings import load_profile, local_paths, profile_paths, save_profile
 
 from . import icons, theme
 from .backup_page import BackupPage
@@ -2966,6 +2973,8 @@ class MainWindow(QMainWindow):
             return {}, f"读取界面设置失败，已使用默认值：{exc}"
 
     def _restore(self, settings: dict, ui: dict) -> None:
+        root = tool_root()  # Files inside the tool folder were saved relative to it.
+        ui = local_paths(ui, lambda path: absolute_path(path, root))
         recent = ui.get("recent")
         self._recent = (
             [item for item in recent if isinstance(item, str)][:MAX_RECENT]
@@ -2977,11 +2986,10 @@ class MainWindow(QMainWindow):
         self._last_flash = last if isinstance(last, dict) else None
         regions = ui.get("regions")
         self._known_regions = regions if isinstance(regions, dict) else {}
-        folder = ui.get("backup_folder")
-        self.backup.set_folder(folder if isinstance(folder, str) and folder else str(default_backup_dir()))
+        self.backup.set_folder(folder_from(ui.get("backup_folder"), default_backup_dir()))
         self.compare.apply_config(ui.get("compare"))
         try:
-            self._apply_profile(settings)
+            self._apply_profile(profile_paths(settings, lambda path: absolute_path(path, root)))
         except (AttributeError, TypeError, ValueError) as exc:
             self._append_log("WARNING", f"部分界面设置无效，已忽略：{exc}")
         self.connection.apply_local_openocd(ui.get("openocd"))  # Program and commands: this computer only.
@@ -3041,7 +3049,7 @@ class MainWindow(QMainWindow):
             "openocd": self.connection.local_openocd(),
             "program_mode": self.program.mode,
             "flows": self.program.flows.view_data(),
-            "backup_folder": self.backup.folder(),
+            "backup_folder": saved_dir(self.backup.folder(), default_backup_dir()),
             "compare": self.compare.config_data(),
             "watch": self.variables.view_data(),
             "diagnostics": self.diagnostics.view_data(),
@@ -3063,15 +3071,32 @@ class MainWindow(QMainWindow):
         return data
 
     def _save_settings(self) -> None:
+        # Files inside the tool folder are kept relative to it, so they follow when the tool moves.
+        root = tool_root()
+
+        def written(path: str) -> str:
+            return relative_path(path, root)
+
+        data = profile_paths(self._settings_data(), written)
+        data["ui"] = local_paths(data["ui"], written)
         try:
-            save_profile(self._settings_path, self._settings_data())
+            save_profile(self._settings_path, data)
         except OSError as exc:
             self._append_log("WARNING", f"保存界面设置失败：{exc}")
+
+    def save_project(self, path: str) -> None:
+        """Write the project file. The files it names are kept relative to its folder (paths.relative_path,
+        "../" too), so the project folder can move to another place or computer (raises OSError)."""
+        folder = os.path.dirname(os.path.abspath(path))
+        save_profile(
+            path, profile_paths(self._profile_data(), lambda item: relative_path(item, folder, outside=True))
+        )
 
     def _load_profile(self, path: str) -> bool:
         try:
             self._profile_base = os.path.dirname(os.path.abspath(path))
-            self._apply_profile(load_profile(path))
+            folder = self._profile_base
+            self._apply_profile(profile_paths(load_profile(path), lambda item: absolute_path(item, folder)))
         except (OSError, ValueError, TypeError, AttributeError, ToolError) as exc:
             self._append_log("ERROR", f"加载项目配置失败：{exc}")
             self._page(self._current_page()).show_banner("error", "无法加载项目配置", str(exc))
@@ -3091,7 +3116,7 @@ class MainWindow(QMainWindow):
         if not path:
             return
         try:
-            save_profile(path, self._profile_data())
+            self.save_project(path)
         except OSError as exc:
             self._page(self._current_page()).show_banner("error", "保存项目配置失败", str(exc))
             return

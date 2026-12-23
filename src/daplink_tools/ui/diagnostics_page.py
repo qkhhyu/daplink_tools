@@ -55,7 +55,7 @@ from daplink_tools.core.fault import (
 from daplink_tools.core.models import ToolError
 from daplink_tools.core.svd import enum_name, field_value, load_builtin, load_svd
 from daplink_tools.core.unwind import is_exc_return
-from daplink_tools.paths import default_snapshot_dir
+from daplink_tools.paths import default_snapshot_dir, folder_from, saved_dir
 
 from . import icons, theme
 from .pages import Page, state_label
@@ -1893,8 +1893,8 @@ class DiagnosticsPage(Page):
             "part": self.current_part(),
             "panel": self._panel_wanted,
             "basis": self.basis_button.isChecked(),
-            # The default folder is kept as "", so it follows the tool when the tool moves.
-            "snapshot_dir": "" if self._snapshot_dir == snapshot_default() else self._snapshot_dir,
+            # "" for the default folder, relative inside the tool folder: it follows when the tool moves.
+            "snapshot_dir": saved_dir(self._snapshot_dir, default_snapshot_dir()),
             "peripheral": self._peripheral,
         }
 
@@ -1909,8 +1909,8 @@ class DiagnosticsPage(Page):
         if isinstance(data.get("basis"), bool):
             self.basis_button.setChecked(data["basis"])
         folder = data.get("snapshot_dir")
-        if isinstance(folder, str) and folder:
-            self.set_snapshot_dir(folder)
+        if isinstance(folder, str):
+            self.set_snapshot_dir(folder_from(folder, default_snapshot_dir()))
         peripheral = data.get("peripheral")
         if isinstance(peripheral, str) and peripheral:
             if self.svd is not None and any(entry["name"] == peripheral for entry in self._peripherals):

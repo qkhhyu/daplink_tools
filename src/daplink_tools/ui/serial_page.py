@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from daplink_tools.core.models import ToolError
-from daplink_tools.paths import default_serial_dir
+from daplink_tools.paths import default_serial_dir, folder_from, saved_dir
 from daplink_tools.serialport.textlog import settings_text, state_note
 
 from . import icons
@@ -544,7 +544,7 @@ class SerialPage(RttPage):
             if not folder:
                 raise ToolError("请选择日志目录；不想写日志文件时，取消勾选两种日志格式")
             params.update(
-                record_dir=folder,
+                record_dir=folder_from(folder, default_serial_dir()),  # A relative one: in the tool folder.
                 record_keep=self._keep_wanted,
                 record_text=self.record_text.isChecked(),
                 record_raw=self.record_raw.isChecked(),
@@ -634,7 +634,8 @@ class SerialPage(RttPage):
             "record_text": self.record_text.isChecked(),
             "record_raw": self.record_raw.isChecked(),
             "record_keep": self._keep_wanted,
-            "record_dir": self.record_dir.text().strip(),
+            # "" for the default folder, relative inside the tool folder: it follows when the tool moves.
+            "record_dir": saved_dir(self.record_dir.text(), default_serial_dir()),
             "record_mb": self.record_mb.text().strip(),
             "record_files": self.record_files.text().strip(),
             "record_free_mb": self.record_free.text().strip(),
@@ -658,8 +659,9 @@ class SerialPage(RttPage):
             if isinstance(data.get("encoding"), str):
                 config["encoding"] = data["encoding"]
             self._show_config(config)
+        if isinstance(data.get("record_dir"), str):
+            self.record_dir.setText(native_path(folder_from(data["record_dir"], default_serial_dir())))
         for key, edit in (
-            ("record_dir", self.record_dir),
             ("record_mb", self.record_mb),
             ("record_files", self.record_files),
             ("record_free_mb", self.record_free),

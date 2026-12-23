@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -320,6 +321,65 @@ def test_window_state_is_restored_on_next_start(qtbot, qapp, tmp_path):
         assert theme.current().name == "dark"
     finally:
         second._set_theme("light")
+        qtbot.waitUntil(lambda: idle(second), timeout=15000)
+        second.close()
+
+
+def test_a_project_folder_can_move_to_another_place_or_computer(qtbot, window, tmp_path, rtt_log_dir):
+    folder = tmp_path / "work" / "project"
+    firmware = folder / "build" / "app.bin"
+    firmware.parent.mkdir(parents=True)
+    firmware.write_bytes(b"\x01\x02")
+    choose(qtbot, window, firmware)
+    window.rtt.set_elf(str(tmp_path / "work" / "shared" / "app.elf"))  # Beside the project folder
+    window.save_project(str(folder / "daplink-project.json"))
+    saved = json.loads((folder / "daplink-project.json").read_text(encoding="utf-8"))
+    assert saved["program"]["path"] == "build/app.bin"
+    assert saved["rtt"]["elf"] == "../shared/app.elf"
+    assert saved["rtt"]["record_dir"] == ""  # The default folder: the tool's own, wherever it is
+    assert "ui" not in saved
+    moved = tmp_path / "elsewhere"
+    shutil.copytree(tmp_path / "work", moved)
+    assert window._load_profile(str(moved / "project" / "daplink-project.json"))
+    qtbot.waitUntil(lambda: idle(window) and window._image is not None, timeout=8000)
+    assert Path(window.program.path()) == moved / "project" / "build" / "app.bin"
+    assert Path(window.rtt.elf.text()) == moved / "shared" / "app.elf"
+    assert Path(window.rtt.record_dir.text()) == rtt_log_dir
+
+
+def test_local_settings_follow_the_tool_folder(qtbot, qapp, tmp_path, monkeypatch):
+    def tool_at(root: Path) -> None:
+        monkeypatch.setattr("daplink_tools.paths.tool_root", lambda: root)
+        monkeypatch.setattr("daplink_tools.ui.main_window.tool_root", lambda: root)
+
+    root = tmp_path / "tool"
+    tool_at(root)
+    firmware = root / "fw" / "app.bin"
+    firmware.parent.mkdir(parents=True)
+    firmware.write_bytes(b"\x01\x02")
+    first = MainWindow(demo=True, settings_path=str(root / "settings.local.json"))
+    qtbot.addWidget(first)
+    qtbot.waitUntil(lambda: idle(first), timeout=15000)
+    choose(qtbot, first, firmware)
+    first.serial.record_dir.setText(str(root / "logs" / "serial"))
+    first.close()
+    saved = json.loads((root / "settings.local.json").read_text(encoding="utf-8"))
+    assert saved["program"]["path"] == "fw/app.bin" and saved["ui"]["recent"] == ["fw/app.bin"]
+    assert saved["serial"]["record_dir"] == "logs/serial"
+    assert saved["rtt"]["record_dir"] == "" and saved["ui"]["backup_folder"] == ""
+    assert saved["ui"]["watch"]["record_dir"] == "" and saved["ui"]["diagnostics"]["snapshot_dir"] == ""
+    assert saved["ui"]["flows"]["report_dir"] == ""
+    moved = tmp_path / "copy"  # Another place or computer
+    shutil.copytree(root, moved)
+    tool_at(moved)
+    second = MainWindow(demo=True, settings_path=str(moved / "settings.local.json"))
+    qtbot.addWidget(second)
+    try:
+        assert Path(second.program.path()) == moved / "fw" / "app.bin"
+        assert [Path(item) for item in second._recent] == [moved / "fw" / "app.bin"]
+        assert Path(second.serial.record_dir.text()) == moved / "logs" / "serial"
+        assert Path(second.program.flows.report_dir) == moved / "reports"
+    finally:
         qtbot.waitUntil(lambda: idle(second), timeout=15000)
         second.close()
 

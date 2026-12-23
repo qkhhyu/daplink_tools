@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import re
 import socket
 import subprocess
 import sys
@@ -31,6 +32,7 @@ from daplink_tools.backends.openocd_backend import (
 )
 from daplink_tools.backends.openocd_process import (
     COMMAND_FAILED,
+    MIN_VERSION,
     REPLY_MARK,
     START_FAILED,
     OpenOcdProcess,
@@ -44,6 +46,7 @@ from daplink_tools.backends.openocd_process import (
     tcl_join,
     tcl_split,
     tcl_word,
+    version_tuple,
     wrap,
 )
 from daplink_tools.core import diagnostics, probes
@@ -53,7 +56,9 @@ from daplink_tools.core.models import ConnectionConfig, EraseUnit, OperationCont
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLE = json.loads((ROOT / "examples" / "debug-api.json").read_text(encoding="utf-8"))
-REAL_OPENOCD = r"C:\Program Files\OpenOCD-20260121-0.12.0\bin\openocd.exe"
+# The installed OpenOCD, found like the tool finds it (PATH, then the install folders), or the one
+# DAPLINK_TEST_OPENOCD names; the test that runs it is skipped without one.
+REAL_OPENOCD = find_executable(os.environ.get("DAPLINK_TEST_OPENOCD", ""))
 SERIAL = "DEMO-CMSIS-DAP-001"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -751,16 +756,15 @@ def test_gdb_start_refusals(sim, monkeypatch):
 # --- the installed OpenOCD (noinit: no probe is opened) -------------------------------------------------------
 
 
-@pytest.mark.skipif(
-    not os.path.isfile(REAL_OPENOCD), reason="OpenOCD 0.12.0 is not installed at the known path"
-)
+@pytest.mark.skipif(not REAL_OPENOCD, reason="OpenOCD is not installed (or set DAPLINK_TEST_OPENOCD)")
 def test_installed_openocd_without_init():
-    assert executable_version(REAL_OPENOCD) == "0.12.0"
+    version = executable_version(REAL_OPENOCD)
+    assert version_tuple(version) >= MIN_VERSION
     assert find_executable(REAL_OPENOCD) == REAL_OPENOCD
     scripts = scripts_dir(REAL_OPENOCD)
     assert scripts and os.path.isfile(os.path.join(scripts, "interface", "cmsis-dap.cfg"))
     status = driver_status(REAL_OPENOCD)
-    assert status["state"] == "available" and status["version"] == "0.12.0"
+    assert status["state"] == "available" and status["version"] == version
     batches: list[list[dict]] = []
     exits: list[int | None] = []
     port = free_port()
@@ -772,7 +776,7 @@ def test_installed_openocd_without_init():
     process.start(port, 10)
     try:
         assert process.job_assigned == (sys.platform == "win32")
-        assert "Open On-Chip Debugger 0.12.0" in process.call("version")
+        assert re.search(rf"Open On-Chip Debugger\s+v?{re.escape(version)}", process.call("version"))
         assert process.call("gdb port") == "disabled"
         assert "flash banks" in tcl_split(process.call("info commands flash*"))
         assert "\n" in process.call("help shutdown")  # Multi-line results survive the one-line reply

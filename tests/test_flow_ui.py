@@ -153,6 +153,30 @@ def test_flows_go_into_the_project_and_to_files_and_back(panel, tmp_path):
     assert len(panel.drafts) == 2
 
 
+def test_flow_files_name_their_files_relative_to_themselves(panel, tmp_path):
+    flow = new_flow("板级检查")
+    flow["sources"]["rtt"]["elf"] = "build/app.elf"  # Typed relative: read from where the draft came from
+    flow["steps"][0] = {"type": "program", "files": [{"path": str(tmp_path / "build" / "app.hex")}]}
+    panel.add_draft(flow, str(tmp_path))
+    data = panel.config_data()  # Absolute: the window makes them relative to the project when it saves
+    assert data[0]["sources"]["rtt"]["elf"] == str(tmp_path / "build" / "app.elf")
+    assert panel.drafts[0]["sources"]["rtt"]["elf"] == "build/app.elf"
+    path = tmp_path / "flows" / "check.json"
+    path.parent.mkdir()
+    assert panel.export_file(str(path), resolve(panel.absolute_draft(0), panel.images()))
+    exported = json.loads(path.read_text(encoding="utf-8"))
+    assert exported["steps"][0]["files"] == [{"path": "../build/app.hex"}]
+    assert exported["sources"]["rtt"]["elf"] == "../build/app.elf"
+    moved = tmp_path / "moved"  # The folder moved with the files: the command line reads them from there
+    (moved / "flows").mkdir(parents=True)
+    (moved / "flows" / "check.json").write_bytes(path.read_bytes())
+    assert panel.import_file(str(moved / "flows" / "check.json"))
+    imported = panel.drafts[-1]
+    assert imported["steps"][0]["files"] == [{"path": str(moved / "build" / "app.hex")}]
+    assert imported["sources"]["rtt"]["elf"] == str(moved / "build" / "app.elf")
+    assert panel.bases[-1] == str(moved / "flows")
+
+
 def test_step_details_say_what_happened():
     report = json.loads((ROOT / "examples" / "flow-api.json").read_text(encoding="utf-8"))["flow_run"]
     failed = report["report_failed"]["steps"][4]

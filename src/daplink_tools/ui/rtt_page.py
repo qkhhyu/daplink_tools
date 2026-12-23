@@ -52,6 +52,7 @@ from PySide6.QtWidgets import (
 
 from daplink_tools.core.models import ToolError, number
 from daplink_tools.paths import default_record_dir as tool_record_dir
+from daplink_tools.paths import folder_from, saved_dir
 
 from . import icons, theme
 from .pages import Page
@@ -1432,7 +1433,7 @@ class RttPage(Page):
             folder = self.record_dir.text().strip()
             if not folder:
                 raise ToolError("请选择日志目录；不想写日志文件时，取消勾选两种日志格式")
-            params["record_dir"] = folder
+            params["record_dir"] = folder_from(folder, default_record_dir())  # Relative: in the tool folder.
             params["record_keep"] = self._keep_wanted
             params["record_text"] = self.record_text.isChecked()
             params["record_raw"] = self.record_raw.isChecked()
@@ -1459,7 +1460,8 @@ class RttPage(Page):
             "record_text": self.record_text.isChecked(),
             "record_raw": self.record_raw.isChecked(),
             "record_keep": self._keep_wanted,
-            "record_dir": self.record_dir.text().strip(),
+            # "" for the default folder, relative inside the tool folder: it follows when the tool moves.
+            "record_dir": saved_dir(self.record_dir.text(), default_record_dir()),
             "record_mb": self.record_mb.text().strip(),
             "record_files": self.record_files.text().strip(),
             "record_free_mb": self.record_free.text().strip(),
@@ -1479,12 +1481,11 @@ class RttPage(Page):
             "channels": self.channels,
             "poll_ms": self.poll,
             "timeout_s": self.timeout,
-            "record_dir": self.record_dir,
             "record_mb": self.record_mb,
             "record_files": self.record_files,
             "record_free_mb": self.record_free,
         }
-        required = {"poll_ms", "timeout_s", "record_dir", "record_mb", "record_files", "record_free_mb"}
+        required = {"poll_ms", "timeout_s", "record_mb", "record_files", "record_free_mb"}
         # Profiles from before log files were always written: their "record" switch (off by default)
         # is gone, and their volume count meant "delete older volumes beyond 5", now 0 = never.
         if "record_text" not in data:
@@ -1492,9 +1493,12 @@ class RttPage(Page):
         for key, edit in texts.items():
             value = data.get(key)
             if isinstance(value, str) and (value or key not in required):
-                if key == "record_dir" and Path(value).absolute() == _legacy_record_dir().absolute():
-                    continue  # Migrate the former automatic default; keep explicit custom folders.
                 edit.setText(value)
+        folder = data.get("record_dir")
+        if isinstance(folder, str):
+            legacy = Path(folder).is_absolute() and Path(folder) == _legacy_record_dir()
+            # The former automatic default becomes today's; explicit custom folders are kept.
+            self.record_dir.setText(native_path(folder_from("" if legacy else folder, default_record_dir())))
         if isinstance(data.get("encoding"), str) and data["encoding"]:
             self.encoding.setCurrentText(data["encoding"])
         for key, box in (

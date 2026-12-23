@@ -55,7 +55,7 @@ from daplink_tools.core import watch as core
 from daplink_tools.core.elf import load_elf, type_label
 from daplink_tools.core.models import ToolError, number
 from daplink_tools.core.watchrecord import WatchRecord
-from daplink_tools.paths import default_watch_dir
+from daplink_tools.paths import default_watch_dir, folder_from, saved_dir
 
 from . import icons, theme
 from .pages import Page
@@ -2194,8 +2194,8 @@ class WatchPage(Page):
             "hex": self.hex_button.isChecked(),
             "panel": self._panel_wanted,
             "record": self.record_button.isChecked(),
-            # The default folder is kept as "", so it follows the tool when the tool moves.
-            "record_dir": "" if self._record_dir == record_default() else self._record_dir,
+            # "" for the default folder, relative inside the tool folder: it follows when the tool moves.
+            "record_dir": saved_dir(self._record_dir, default_watch_dir()),
             "split": self.split.sizes(),
         }
 
@@ -2219,8 +2219,8 @@ class WatchPage(Page):
             self._panel_wanted = data["panel"]
             self._show_panel(self._panel_wanted and not self._narrow)
         folder = data.get("record_dir")
-        if isinstance(folder, str) and folder:
-            self.set_record_dir(folder)
+        if isinstance(folder, str):
+            self.set_record_dir(folder_from(folder, default_watch_dir()))
         sizes = data.get("split")
         if isinstance(sizes, list) and len(sizes) == 2 and all(isinstance(s, int) and s > 0 for s in sizes):
             self.split.setSizes(sizes)

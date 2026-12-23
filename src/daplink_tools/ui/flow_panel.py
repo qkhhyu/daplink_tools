@@ -51,6 +51,8 @@ from daplink_tools.flow.schema import (
     step_label,
     validate,
 )
+from daplink_tools.paths import absolute_path, folder_from, relative_path, saved_dir
+from daplink_tools.settings import flow_paths
 
 from . import icons, theme
 from .widgets import Banner, Pill, button, combo, divider, label, line_edit, mono_font, native_path
@@ -862,6 +864,7 @@ class FlowPanel(QWidget):
         body.addWidget(self._build_editor(), 1)
         layout.addLayout(body)
         layout.addWidget(self._build_result())
+        self._default_report_dir = Path(report_dir)  # Saved as "": it follows when the tool moves.
         self.report_dir = report_dir
         self._show_report_dir()
         self._refresh_picker()
@@ -1096,7 +1099,10 @@ class FlowPanel(QWidget):
         except ToolError as exc:
             self.banner.show_message("error", "流程文件无效", f"{exc}\n{native_path(path)}")
             return False
-        self.add_draft(flow, str(Path(path).resolve().parent))
+        # Its relative paths are read from its folder; in the project they become relative to the
+        # project file when it is saved.
+        folder = str(Path(path).resolve().parent)
+        self.add_draft(flow_paths(flow, lambda item: absolute_path(item, folder)), folder)
         self.banner.show_message("success", "已导入流程", f"{flow['name']}：{len(flow['steps'])} 个步骤")
         return True
 
@@ -1105,7 +1111,7 @@ class FlowPanel(QWidget):
         if draft is None:
             return
         try:
-            flow = resolve(draft, self.images())
+            flow = resolve(self.absolute_draft(self.current), self.images())
         except ToolError as exc:
             self._invalid(exc)
             return
@@ -1115,6 +1121,10 @@ class FlowPanel(QWidget):
             self.export_file(path, flow)
 
     def export_file(self, path: str, flow: dict) -> bool:
+        """Write ``flow`` with its files relative to the flow file (paths.relative_path, "../" too): the
+        command line reads them from there, so the folder can move with the files."""
+        folder = str(Path(path).resolve().parent)
+        flow = flow_paths(flow, lambda item: relative_path(item, folder, outside=True))
         try:
             Path(path).write_text(json.dumps(flow, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         except OSError as exc:
@@ -1549,9 +1559,15 @@ class FlowPanel(QWidget):
 
     # --- settings ------------------------------------------------------------------------------------
 
+    def absolute_draft(self, index: int) -> dict:
+        """Draft ``index`` with relative paths read from the folder it came from."""
+        base = self.bases[index] if index < len(self.bases) else self.default_base
+        return flow_paths(self.drafts[index], lambda item: absolute_path(item, base))
+
     def config_data(self) -> list[dict]:
-        """The project file's ``flows``: the drafts as edited."""
-        return copy.deepcopy(self.drafts)
+        """The project file's ``flows``: the drafts as edited, with absolute paths (the window keeps
+        them relative to the project file or the tool folder when it saves)."""
+        return [self.absolute_draft(index) for index in range(len(self.drafts))]
 
     def apply_config(self, data, base: str = "") -> None:
         """Drafts from a project file; ``base`` is that file's folder, for relative paths."""
@@ -1565,13 +1581,14 @@ class FlowPanel(QWidget):
         self._select_flow(self.current)
 
     def view_data(self) -> dict:
-        return {"flow": self.current, "report_dir": self.report_dir}
+        # "" for the default folder, relative inside the tool folder: it follows when the tool moves.
+        return {"flow": self.current, "report_dir": saved_dir(self.report_dir, self._default_report_dir)}
 
     def apply_view(self, data) -> None:
         if not isinstance(data, dict):
             return
-        if isinstance(data.get("report_dir"), str) and data["report_dir"].strip():
-            self.report_dir = data["report_dir"]
+        if isinstance(data.get("report_dir"), str):
+            self.report_dir = native_path(folder_from(data["report_dir"], self._default_report_dir))
             self._show_report_dir()
         index = data.get("flow")
         if isinstance(index, int) and not isinstance(index, bool) and 0 <= index < len(self.drafts):

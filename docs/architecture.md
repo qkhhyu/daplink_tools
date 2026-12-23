@@ -60,8 +60,8 @@
 | `backends/openocd_sim.py` | 模拟 OpenOCD 进程：同样的命令行和 Tcl 协议，九种场景，不访问硬件 |
 | `backends/demo_gdb.py` / `backends/demo_uart.py` | 模拟后端的 GDB 远程协议服务和模拟串口 `SIM-UART0`（输出跟随模拟目标） |
 | `backends/demo.py` | 内存模拟探针，支持相同工作流；场景模拟混合类型、缺少 J-Link 软件库、占用、重复序列号和无探针；`fault` 场景的目标停在 UsageFault（数据在 `backends/demo_fault.py`） |
-| `settings.py` | JSON 项目预设读写 |
-| `paths.py` | 工具根目录与默认 RTT 日志、串口日志、备份、变量记录、故障快照、自动验证报告位置，源码和打包运行均不依赖启动工作目录 |
+| `settings.py` | JSON 项目预设读写；列出项目配置、流程和本机设置中要换算的文件路径（`profile_paths`、`flow_paths`、`local_paths`） |
+| `paths.py` | 工具根目录与默认 RTT 日志、串口日志、备份、变量记录、故障快照、自动验证报告位置，源码和打包运行均不依赖启动工作目录；保存路径时的相对 / 绝对换算（见[路径的保存方式](ui-design.md#路径的保存方式)） |
 | `scripts/preview_ui.py` | 使用模拟后端生成实际桌面界面截图 |
 
 ## 通信和任务生命周期
