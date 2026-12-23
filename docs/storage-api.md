@@ -17,6 +17,12 @@ worker 只做必须访问目标的事：读芯片、写芯片。文件格式和�
 | 多镜像预览 | 无（`inspect` 也接受 `images`） | `core/images.py` | 否 |
 | 多镜像烧录、校验 | `prepare {kind: "program", images}`、`verify {images}` | `core/images.py` | 是 |
 
+写入和擦除的 `token` 仅在生成它的连接会话中有效，执行一次即失效。RTT 自动重连、启动 GDB 或调用 OpenOCD 控制台后需要重新生成计划。`execute` 可带 `require_reset: true`，用于自动验证在 `run_after` 复位失败时保留原始错误。手动操作默认仍分别报告校验成功和复位异常。
+
+`preserve`、`reset_before`、`run_after`、`require_reset` 和 `read_ranges` 的 `halt` 只接受 JSON 布尔值。读回校验结束后、复位运行之前会再次检查取消请求。此时若取消，已写入的内容保留，目标保持暂停。
+
+OpenOCD 将共享擦除扇区的多个数据段合并后写入，避免后一个段擦掉前一个段。`preserve` 决定是否保留所涉扇区内未指定的字节，未涉及的扇区保持原样。
+
 离线比对不经过 worker，理由与固件预览相同：worker 是单线程，在它里面算比对会让 RTT 轮询停顿、前台任务排队，后端重启期间也无法比对。芯片比对由 worker 读出快照，比对和翻页同样在界面进程完成。两种比对共用一套结果与分页接口，worker 不保存比对状态。
 
 连接后的 `info.capabilities` 新增 `backup`、`restore`、`compare`、`multi_image`，界面据此开放对应功能；没有这些值的 worker 视为不支持。离线比对和多镜像预览不经过 worker，始终可用。

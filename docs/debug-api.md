@@ -51,6 +51,7 @@ worker 记录目标的当前所有者 `owner`：
 
 - `gdb_stop`：结束服务，断开所有客户端，`owner` 回到 `tool`；结果为快照，另带 `target_state`（停止后读取的目标状态，如 `HALTED`、`RUNNING`）。没有运行时直接返回快照。读取状态时发现探针已断线，与其它命令一样按断线处理。
 - `gdb_status`：返回快照，不访问目标。
+- pyOCD 停止请求等待 5 秒后线程仍在运行时，返回 `GDB_STOP_TIMEOUT`。快照为 `state=error`、`reason=stop_timeout`、`owner=gdb`。此时仍禁止烧录和目标控制，线程退出并完成清理后自动发布 `stopped`，再将 `owner` 交回 `tool`。
 - `disconnect`、探针断线、worker 退出都会先结束 GDB 服务。
 
 ### 状态快照与 gdb_state
@@ -63,7 +64,7 @@ worker 记录目标的当前所有者 `owner`：
 | `clients` | 当前客户端：`peer`（如 `127.0.0.1:53122`）、`since`；OpenOCD 后端不知道对方地址时 `peer` 为 null |
 | `sessions` | 本次启动以来连接过的客户端数 |
 | `started_at` | 启动时间 |
-| `reason` | 最近一次变化的原因：`user`、`client_attached`、`client_detached`、`disconnect`、`transport_error`、`server_exit`、`process_exit`、`worker_exit` |
+| `reason` | 最近一次变化的原因：`user`、`client_attached`、`client_detached`、`disconnect`、`transport_error`、`server_exit`、`process_exit`、`worker_exit`、`stop_timeout`、`stop_failed` |
 | `error` | `error` 状态或异常结束时的说明 |
 | `owner` | 当前 `owner` |
 | `time` | 快照时间 |
@@ -76,6 +77,7 @@ worker 记录目标的当前所有者 `owner`：
 
 - 使用 pyOCD 自带的 `GDBServer`，在 worker 已打开的会话上创建，不打开第二个会话。会话选项：`gdbserver_port`、`serve_local_only`（来自 `local_only`）、`persist=True`（客户端断开后继续监听）、`enable_semihosting=False`；RTOS 感知用 pyOCD 默认。
 - 启动前对当前会话执行与烧录相同的页缓冲兼容处理（`_prepare_flash`），GDB 的 `load` 也使用修正后的缓冲区。
+- 显式设置 `stdio_mode="off"`，避免在 GDB 端口之外再启动默认的 Telnet 标准输入输出服务。
 - pyOCD 在客户端连接时暂停目标，最后一个客户端断开后若目标暂停则恢复运行。这是 pyOCD 的行为，本工具不改变。
 - worker 每 200 ms 检查一次服务的客户端列表，有变化时发送 `gdb_state`；服务线程意外结束时发送 `error`，`owner` 回到 `tool`。
 
@@ -96,6 +98,7 @@ worker 记录目标的当前所有者 `owner`：
 - 探针仍由现有驱动枚举。描述新增 `backends`：可以连接它的后端列表，CMSIS-DAP 在 OpenOCD 可用时为 `["pyocd", "openocd"]`，否则和 J-Link 一样为 `["pyocd"]`。原 `backend` 字段保持为发现它的后端（`pyocd`），旧界面照常工作。连接时 `backend` 从 `backends` 中选，`probe_type`、`probe_id` 仍来自描述（[多探针接口](probe-api.md) 的规则在这一点上放宽）。
 - `discover` 可带 `{"openocd": {"executable": "…"}}`。结果的 `drivers` 增加一项：`{"backend":"openocd","probe_type":"cmsisdap","state":…,"code":…,"message":…,"version":"0.12.0","executable":"…"}`。`state`：找不到程序为 `missing_dependency`；`--version` 失败或超过 3 秒为 `load_failed`；版本低于 0.12.0 为 `unsupported`。同一路径的版本结果在 worker 内缓存。
 - OpenOCD 持有探针期间，发现结果中该探针带 `held_by:"openocd"`；Windows 上 CMSIS-DAP v2 只能由一个进程打开，枚举读不到它时仍按工具自己的记录列出，不显示为“已拔出”。
+- worker 在启动 OpenOCD 前重新枚举探针，包括 GDB 启停引起的进程重启。发现多台 CMSIS-DAP 使用同一完整序列号时返回 `PROBE_ID_AMBIGUOUS`。若枚举不可见，仍由 OpenOCD 按指定序列号连接。
 
 ### 连接参数
 
@@ -193,6 +196,7 @@ openocd -s <脚本目录> -f interface/cmsis-dap.cfg -c "adapter serial <probe_i
 | `GDB_UNSUPPORTED` | 后端没有 `gdb` 能力，或参数不被该后端支持 | `backend`、`reason` |
 | `GDB_ALREADY_RUNNING` | 服务已在运行 | `port` |
 | `GDB_PORT_IN_USE` | 端口被占用 | `port` |
+| `GDB_STOP_TIMEOUT` | pyOCD 调试线程尚未退出，目标仍由 GDB 持有 | 无 |
 | `OPENOCD_START_FAILED` | 进程未能就绪 | `exit_code`、`output` |
 | `OPENOCD_CONFIG_INVALID` | 配置文件不存在、路径越界、不支持的连接选项 | `field`、`value` |
 | `OPENOCD_COMMAND_FAILED` | 后端内部的 Tcl 命令失败 | `command`、`output` |

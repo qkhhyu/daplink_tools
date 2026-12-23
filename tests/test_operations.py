@@ -30,6 +30,32 @@ def test_mutation_requires_connection():
         OperationService(DemoBackend()).prepare({"kind": "erase_all"})
 
 
+@pytest.mark.parametrize("key", ["reset_before", "run_after", "preserve"])
+def test_write_flags_never_coerce_text_to_true(service, key):
+    with pytest.raises(ToolError, match=key):
+        service.prepare({"kind": "write", "address": 0, "data": "AA", key: "false"})
+
+
+def test_read_flag_must_be_boolean(service, context):
+    params = {"ranges": [{"address": 0, "length": 1}], "halt": "false"}
+    with pytest.raises(ToolError, match="halt"):
+        service.dispatch("read_ranges", params, context)
+
+
+def test_cancel_on_final_readback_prevents_run_after(service):
+    cancel = Event()
+    plan = service.prepare({"kind": "write", "address": 0, "data": "AA", "run_after": True})
+
+    def on_progress(event):
+        if event.get("phase") == "读回校验" and event["value"] == 100:
+            cancel.set()
+
+    with pytest.raises(Cancelled):
+        service.execute(plan["token"], OperationContext(cancel, on_progress))
+    assert service.backend.state == "HALTED"
+    assert service.backend.read(0, 1) == b"\xaa"
+
+
 def test_preview_has_no_hardware_mutation(service):
     before = service.backend.read(0, 4096)
     plan = service.prepare({"kind": "write", "address": 4, "data": "AA BB"})

@@ -7,7 +7,9 @@ client leaves, as debugging means reconnecting often.
 
 from __future__ import annotations
 
-from .gdb import listen_address, timestamp
+from daplink_tools.core.models import ToolError
+
+from .gdb import GDB_STOP_TIMEOUT, listen_address, timestamp
 
 STOP_WAIT = 5.0  # Seconds to wait for the server thread, which closes its clients on the way out.
 
@@ -22,6 +24,8 @@ class PyOcdGdbServer:
                 "persist": True,
                 "serve_local_only": local_only,
                 "enable_semihosting": False,
+                # GDBServer constructs a stdio handler even with semihosting disabled.
+                "stdio_mode": "off",
             }
         )
         self._server = GDBServer(session)
@@ -50,7 +54,8 @@ class PyOcdGdbServer:
         return int(self._server.client_last_index)
 
     def alive(self) -> bool:
-        return self._server.is_alive() and not self._server.shutdown_event.is_set()
+        # shutdown_event requests a stop. The thread can still be using the session.
+        return self._server.is_alive()
 
     def error(self) -> str:
         return "" if self.alive() else "pyOCD 的 GDB 服务线程已结束"
@@ -60,6 +65,11 @@ class PyOcdGdbServer:
         server.shutdown_event.set()
         if server.is_alive():
             server.join(STOP_WAIT)
+            if server.is_alive():
+                raise ToolError(
+                    "pyOCD 调试线程仍在退出，暂不能操作目标。线程退出后将自动释放目标。",
+                    code=GDB_STOP_TIMEOUT,
+                )
         # The server subscribes to the session for good; a later server would add its own.
         for notifier, callback in (
             (server.session, server.event_handler),

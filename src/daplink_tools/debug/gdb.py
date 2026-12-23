@@ -20,6 +20,7 @@ SUPERVISE = 0.2  # Seconds between looks at the server's clients.
 GDB_UNSUPPORTED = "GDB_UNSUPPORTED"
 GDB_ALREADY_RUNNING = "GDB_ALREADY_RUNNING"
 GDB_PORT_IN_USE = "GDB_PORT_IN_USE"
+GDB_STOP_TIMEOUT = "GDB_STOP_TIMEOUT"
 TARGET_IN_USE = "TARGET_IN_USE"
 BUSY_NAMES = {"rtt": "RTT 采集", "watch": "变量采样"}
 # The connection ends right after the service: a backend may then skip giving the port back.
@@ -185,7 +186,7 @@ class GdbService:
 
         Reading the state can raise a transport error, which the worker handles as for any command.
         """
-        server, self.server = self.server, None
+        server = self.server
         if server is None:
             return self.snapshot()
         try:
@@ -193,24 +194,41 @@ class GdbService:
                 server.abandon()  # OpenOCD: the backend stops the whole process next.
             else:
                 server.stop()
-        finally:
+        except Exception as exc:
+            if isinstance(exc, ToolError) and exc.code == GDB_STOP_TIMEOUT:
+                self._stop_pending(exc)
+            else:
+                self._ended("stop_failed", str(exc), cleanup=False)
+            raise
+        else:
+            self.server = None
             self._due = None
             self._clients = []
-            self.state, self.reason = "stopped", reason
+            self.state, self.reason, self.error = "stopped", reason, ""
             snapshot = self._publish()
         if read_state and self.backend.connected:
             state, _ = self.backend.sample([])
             snapshot["target_state"] = state
         return snapshot
 
-    def _ended(self, reason: str, error: str) -> None:
+    def _stop_pending(self, error: ToolError) -> None:
+        self.state, self.reason, self.error = "error", "stop_timeout", str(error)
+        self._due = self._clock() + SUPERVISE
+        self._publish()
+
+    def _ended(self, reason: str, error: str, *, cleanup: bool = True) -> None:
         """The server is gone by itself: the target is the tool's again."""
-        server, self.server = self.server, None
+        server = self.server
         try:
-            if server is not None:
+            if cleanup and server is not None:
                 server.stop()
+        except ToolError as exc:
+            if exc.code == GDB_STOP_TIMEOUT:
+                self._stop_pending(exc)
+                return
         except Exception:
             pass
+        self.server = None
         self._due = None
         self._clients = []
         self.state, self.reason, self.error = "error", reason, error
@@ -229,6 +247,10 @@ class GdbService:
         self._due = self._clock() + SUPERVISE
         server = self.server
         if server is None:
+            return
+        if self.reason == "stop_timeout":
+            if not server.alive():
+                self.stop("user")
             return
         if not self.backend.connected:
             self._ended(

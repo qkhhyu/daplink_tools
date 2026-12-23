@@ -50,6 +50,14 @@ EXECUTE_MESSAGES = {
 }
 
 
+def _flag(params: dict, key: str, default: bool = False) -> bool:
+    """Never interpret a non-empty string such as "false" as permission to reset or run."""
+    value = params.get(key, default)
+    if not isinstance(value, bool):
+        raise ToolError(f"{key} 须为 true 或 false")
+    return value
+
+
 def transport_lost(backend, error: Exception) -> bool:
     """Whether the probe or the backend process went away (each backend knows its own errors).
 
@@ -82,7 +90,7 @@ class OperationService:
 
     def __init__(self, backend: Backend, emit=None):
         self.backend = backend
-        self._prepared: dict[str, PreparedOperation] = {}
+        self._prepared: dict[str, tuple[ConnectionConfig | None, PreparedOperation]] = {}
         self.rtt = RttController(backend, emit)
         self.watch = WatchSampler(backend, emit)
         self.gdb = GdbService(backend, emit)
@@ -114,7 +122,9 @@ class OperationService:
     def _put_plan(self, operation: PreparedOperation, summary: dict) -> dict:
         self._prepared.clear()
         token = uuid.uuid4().hex
-        self._prepared[token] = operation
+        # A fresh config object is created on every connect, including RTT's automatic
+        # reattach to the same probe. Equal settings do not imply the same live session.
+        self._prepared[token] = self.backend.config, operation
         return {"token": token, "kind": operation.kind, **summary}
 
     def prepare(self, params: dict) -> dict:
@@ -188,14 +198,14 @@ class OperationService:
                 else []
             )
         }
-        preserve = bool(params.get("preserve", True))
+        preserve = _flag(params, "preserve", True)
         operation = PreparedOperation(
             kind,
             tuple(segments),
             tuple(units.values()),
             preserve,
-            bool(params.get("run_after", False)),
-            bool(params.get("reset_before", reset_before)),
+            _flag(params, "run_after"),
+            _flag(params, "reset_before", reset_before),
         )
         return self._put_plan(
             operation,
@@ -331,8 +341,9 @@ class OperationService:
                     f"读取范围在 0x{start:08X} 重叠", code="RANGE_OVERLAP", details={"address": start}
                 )
         regions = [self._regions_for(address, end - address) for address, end in spans]
+        halt = _flag(params, "halt")
         state_before = str(self.backend.info().get("state", ""))
-        halted = bool(params.get("halt", False)) and state_before.upper() in RUNNING_STATES
+        halted = halt and state_before.upper() in RUNNING_STATES
         ranges, done = [], 0
         try:
             if halted:
@@ -368,11 +379,12 @@ class OperationService:
             result["state_after"] = ""
         return result
 
-    def execute(self, token: str, ctx: OperationContext) -> dict:
+    def execute(self, token: str, ctx: OperationContext, *, require_reset: bool = False) -> dict:
         self._require_connected()
-        operation = self._prepared.pop(token, None)
-        if operation is None:
+        plan = self._prepared.pop(token, None)
+        if plan is None or plan[0] is not self.backend.config:
             raise ToolError("操作预览已失效，请重新预览后执行")
+        operation = plan[1]
         ctx.check_cancel()
         self.backend.halt()
         try:
@@ -397,10 +409,14 @@ class OperationService:
                 self._verify(operation.segments, ctx)
                 result = {"message": EXECUTE_MESSAGES[operation.kind], "verified": True, "state": "HALTED"}
                 if operation.run_after:
+                    ctx.check_cancel()
                     try:
                         result.update(self.backend.control("reset", self.backend.config.reset_type))
                         result["message"] += "；已复位，状态已读取"
                     except Exception as exc:
+                        if require_reset:
+                            # Automated runs must keep the original failure and transport classification.
+                            raise
                         result.update(message=f"写入校验通过，但复位/运行状态未确认：{exc}", warning=True)
                 return result
             if operation.kind == "erase_all":
@@ -468,6 +484,7 @@ class OperationService:
             return self.gdb.stop("user", read_state=True)
         if command == "gdb_start":
             self._require_connected()
+            self._prepared.clear()  # The debugger can change memory or restart the target session.
             watch = {**self.watch.status(), "enabled": self.watch.active}  # Paused counts as in use.
             return self.gdb.start(params, ctx, {"rtt": self.rtt.status(), "watch": watch})
         raise ToolError(f"不支持的 GDB 服务命令：{command}")
@@ -530,10 +547,12 @@ class OperationService:
         console = getattr(self.backend, "console", None)
         if console is None or not self.backend.connected:
             raise ToolError("当前没有通过 OpenOCD 连接", code=OPENOCD_NOT_ACTIVE)
+        self._prepared.clear()
         return console(params.get("command") if isinstance(params, dict) else None)
 
     def connection_lost(self) -> None:
         """The probe or the backend went away under a command: the GDB service ends first."""
+        self._prepared.clear()
         if self.gdb.running:
             try:
                 self.gdb.stop("transport_error")
@@ -606,7 +625,7 @@ class OperationService:
             return self._openocd_command(params)
         self._require_connected()
         if command == "execute":
-            return self.execute(params.get("token", ""), ctx)
+            return self.execute(params.get("token", ""), ctx, require_reset=_flag(params, "require_reset"))
         if command == "info":
             return self.backend.info()
         if command == "read":

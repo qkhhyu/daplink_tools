@@ -22,6 +22,7 @@ class BackendRouter:
     def __init__(self, primary, openocd):
         self.primary = primary
         self.openocd = openocd
+        self.openocd.probe_discovery = primary.discover
         self.active = primary
         self._descriptions: dict[str, str] = {}  # Probe key → description, from the last discovery
 

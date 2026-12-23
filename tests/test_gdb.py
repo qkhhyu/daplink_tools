@@ -131,6 +131,61 @@ def exchange(client: socket.socket, text: str) -> str:
             return data[start + 1 : end].decode()
 
 
+def test_pyocd_gdb_disables_the_extra_stdio_server(monkeypatch):
+    from types import SimpleNamespace
+
+    from pyocd import gdbserver
+    from pyocd.core.options_manager import OptionsManager
+    from pyocd.utility.stdio import StdioHandler
+
+    from daplink_tools.debug.pyocd_server import PyOcdGdbServer
+
+    session = SimpleNamespace(options=OptionsManager())
+    session.options.add_front({"serve_local_only": True})
+    monkeypatch.setattr(gdbserver, "GDBServer", lambda _: SimpleNamespace(port=3333, start=lambda: None))
+    PyOcdGdbServer(session, 3333, True)
+    assert session.options.get("stdio_mode") == "off"
+    assert StdioHandler(session).info == "off"
+
+
+def test_pyocd_stop_timeout_keeps_target_owned_until_thread_exits(session):
+    from types import SimpleNamespace
+
+    from daplink_tools.debug.pyocd_server import PyOcdGdbServer
+
+    session.connect()
+    thread = SimpleNamespace(
+        shutdown_event=SimpleNamespace(set=lambda: None, is_set=lambda: True),
+        is_alive=lambda: True,
+        join=lambda timeout: None,
+        session=SimpleNamespace(options=None),
+        event_handler=None,
+        _option_did_change=None,
+    )
+    adapter = object.__new__(PyOcdGdbServer)
+    adapter._server = thread
+    session.service.gdb.server = adapter
+    with pytest.raises(ToolError) as caught:
+        session("gdb_stop")
+    assert caught.value.code == "GDB_STOP_TIMEOUT"
+    assert session("gdb_status")["owner"] == "gdb"
+    with pytest.raises(ToolError) as blocked:
+        session("control", {"action": "reset"})
+    assert blocked.value.code == "TARGET_OWNED_BY_GDB"
+    thread.is_alive = lambda: False
+    session.until(lambda: not session.service.gdb.running)
+    assert session("gdb_status")["owner"] == "tool"
+
+
+def test_gdb_handoff_invalidates_old_write_plans(session):
+    session.connect()
+    plan = session("prepare", {"kind": "write", "address": 0, "data": "AA"})
+    session("gdb_start", {"port": 0})
+    session("gdb_stop")
+    with pytest.raises(ToolError, match="失效"):
+        session("execute", {"token": plan["token"]})
+
+
 def test_a_client_attaches_and_detaches_and_the_tool_gets_the_target_back(session):
     with pytest.raises(ToolError, match="请先连接"):
         session("gdb_start", {"port": 0})

@@ -50,6 +50,7 @@ from daplink_tools.core.models import (
     Segment,
 )
 from daplink_tools.core.probes import (
+    AMBIGUOUS,
     DRIVER_UNAVAILABLE,
     TARGET_CONNECT_FAILED,
     TYPE_UNSUPPORTED,
@@ -445,6 +446,7 @@ class OpenOcdBackend:
         self.sim_scenario = sim_scenario
         self.config: ConnectionConfig | None = None
         self.probe_description = ""  # Set from discovery by whoever creates the connection
+        self.probe_discovery: Callable[[], dict] | None = None  # Provided by the worker's router.
         self._settings: OpenOcdSettings | None = None
         self._program: list[str] = []
         self._executable = ""
@@ -552,8 +554,29 @@ class OpenOcdBackend:
             self._shutdown("start_failed")
             raise
 
+    def _check_probe(self) -> None:
+        # OpenOCD can see probes invisible to pyOCD, but must not pick among known
+        # duplicates. Check after the previous process lets go, including GDB restarts.
+        if self.probe_discovery is None:
+            return
+        config = self.config
+        matches = [
+            p
+            for p in self.probe_discovery()["probes"]
+            if p.get("probe_type") == config.probe_type and p.get("serial_number") == config.probe_id
+        ]
+        if len(matches) > 1 or any(
+            p.get("unavailable_code") == AMBIGUOUS or p.get("instance_count", 1) > 1 for p in matches
+        ):
+            raise ToolError(
+                f"发现多台序列号为 {config.probe_id} 的 CMSIS-DAP 探针，无法确定连接哪一台。",
+                code=AMBIGUOUS,
+                details=details(config.probe_type, config.probe_id, backend=BACKEND),
+            )
+
     def _launch(self, gdb_port: int | None, reason: str) -> None:
         """Start OpenOCD and learn what it offers; ``openocd_state`` starting → running."""
+        self._check_probe()
         for attempt in range(2):  # A Tcl port taken between choosing and binding gets one more try.
             tcl_port = free_port()
             self._generation += 1
@@ -838,6 +861,8 @@ class OpenOcdBackend:
             if region is None or region.kind != "flash" or not region.erasable or region.blocksize <= 0:
                 raise ToolError(f"0x{address:08X} 不在 OpenOCD flash bank 覆盖的可擦除 Flash 区域内")
             base = region.start + (address - region.start) // region.blocksize * region.blocksize
+            if base + region.blocksize > region.end:
+                raise ToolError(f"0x{base:08X} 的擦除块跨越 Flash 区域边界，已阻止擦写")
             units.append(EraseUnit(base, region.blocksize, region.name))
             address = base + region.blocksize
         return units
@@ -1069,30 +1094,44 @@ class OpenOcdBackend:
 
     def program(self, segments: tuple[Segment, ...], preserve: bool, ctx: OperationContext) -> None:
         self._require()
-        for segment in segments:
+        # Each write_image erase erases whole sectors. Group segments that share a sector
+        # before the first write, including chains of segments spanning several sectors.
+        groups: list[tuple[int, int, list[Segment]]] = []
+        for segment in sorted(segments, key=lambda item: item.address):
+            ctx.check_cancel()
             if not self._writable(segment.address, len(segment.data)):
                 raise ToolError(
                     f"0x{segment.address:08X} 起的数据不在 OpenOCD flash bank 覆盖的 Flash 区域内，无法烧录；"
                     "请改用 pyOCD 后端，或在目标配置中定义 flash bank"
                 )
+            units = self.erase_units(segment.address, len(segment.data))
+            start, end = units[0].address, units[-1].address + units[-1].size
+            if groups and start < groups[-1][1]:
+                first, last, parts = groups[-1]
+                parts.append(segment)
+                groups[-1] = first, max(last, end), parts
+            else:
+                groups.append((start, end, [segment]))
         self.halt()
         total = sum(len(segment.data) for segment in segments) or 1
         done = 0
-        for segment in segments:
+        for start, end, parts in groups:
             ctx.check_cancel()
-            address, data = segment.address, bytes(segment.data)
-            if preserve:  # OpenOCD erases whole sectors: carry over what the segment does not cover.
-                units = self.erase_units(address, len(data))
-                start, end = units[0].address, units[-1].address + units[-1].size
-                merged = bytearray(self.read(start, end - start))
-                merged[address - start : address - start + len(data)] = data
-                address, data = start, bytes(merged)
+            if preserve:
+                data = bytearray(self.read(start, end - start))
+            else:
+                # Leave leading and trailing bytes to the erase, fill internal gaps explicitly.
+                start = parts[0].address
+                data = bytearray(b"\xff") * (max(part.end for part in parts) - start)
+            for part in parts:
+                data[part.address - start : part.end - start] = part.data
             path = self._temp_path("image.bin")
-            with open(path, "wb") as file:
-                file.write(data)
             try:
+                with open(path, "wb") as file:
+                    file.write(data)
+                ctx.check_cancel()
                 self._call(
-                    f"flash write_image erase {tcl_word(path)} 0x{address:x} bin",
+                    f"flash write_image erase {tcl_word(path)} 0x{start:x} bin",
                     self._flash_timeout(len(data)),
                 )
             finally:
@@ -1100,7 +1139,7 @@ class OpenOcdBackend:
                     os.remove(path)
                 except OSError:
                     pass
-            done += len(segment.data)
+            done += sum(len(part.data) for part in parts)
             ctx.progress("擦写", done / total)
 
     def erase(self, units: list[EraseUnit], ctx: OperationContext) -> None:
@@ -1170,17 +1209,21 @@ class OpenOcdBackend:
         self._state("stopping", reason)
         process.stop()
         self._process = None
+        generation = self._generation
         try:
             try:
                 self._launch(gdb_port, reason)
-            except ToolError:
-                if gdb_port is None:
+            except ToolError as exc:
+                if gdb_port is None or exc.code == AMBIGUOUS:
                     raise
                 # Keep the connection: bring OpenOCD back without the GDB port, then report the failure.
                 self._launch(None, reason)
                 raise
         except BaseException:
             if self._process is None:
+                if self._generation == generation:
+                    # Preflight failed before a replacement process could publish its own state.
+                    self._state("stopped", "start_failed", pid=process.pid, exit_code=process.returncode)
                 self._shutdown(reason)
             raise
 

@@ -592,6 +592,21 @@ def test_memory_registers_and_control(sim, scenario):
         backend.erase_units(0, 4096)
 
 
+@pytest.mark.parametrize("preserve", [False, True])
+def test_sparse_segments_sharing_sectors_are_programmed_together(sim, preserve):
+    backend = sim("flash_bank")
+    backend.connect(connection())
+    ctx = OperationContext()
+    backend.program((Segment(0x1000, b"\x55" * 0x5000),), False, ctx)
+    # The middle segment touches both neighbours' sectors. A separate sector must stay untouched.
+    segments = (Segment(0x2010, b"C"), Segment(0x1010, b"A"), Segment(0x1FFF, b"BB"), Segment(0x5010, b"D"))
+    backend.program(segments, preserve, ctx)
+    for segment in segments:
+        assert backend.read(segment.address, len(segment.data)) == segment.data
+    assert backend.read(0x1000, 1) == (b"\x55" if preserve else b"\xff")
+    assert backend.read(0x3000, 0x2000) == b"\x55" * 0x2000
+
+
 def test_flash_bank_opens_programming_and_erasing(sim):
     backend = sim("flash_bank")
     info = backend.connect(connection())

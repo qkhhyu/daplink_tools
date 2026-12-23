@@ -96,6 +96,37 @@ def test_a_connection_goes_to_the_backend_it_names_and_the_other_lets_go(rig):
     assert not rig.router.connected
 
 
+def test_openocd_rechecks_duplicate_serial_before_starting(rig):
+    rig.run("discover")
+    rig.primary.scenario = "duplicate_serial"
+    with pytest.raises(ToolError) as caught:
+        rig.run("connect", OPENOCD)
+    assert caught.value.code == "PROBE_ID_AMBIGUOUS"
+    assert caught.value.details["backend"] == "openocd"
+    assert not rig.states() and not rig.router.connected
+
+
+@pytest.mark.parametrize("command", ["gdb_start", "gdb_stop"])
+def test_gdb_restart_rechecks_probe_after_openocd_releases_it(rig, command):
+    rig.run("connect", OPENOCD)
+    if command == "gdb_stop":
+        rig.run("gdb_start", {"port": 0})
+    rig.primary.scenario = "duplicate_serial"
+    with pytest.raises(ToolError) as caught:
+        rig.run(command, {"port": 0} if command == "gdb_start" else {})
+    assert caught.value.code == "PROBE_ID_AMBIGUOUS"
+    assert not rig.router.connected and not rig.service.gdb.running
+    assert rig.states()[-2:] == [("stopping", command), ("stopped", "start_failed")]
+
+
+def test_console_invalidates_old_previews(rig):
+    rig.run("connect", OPENOCD)
+    plan = rig.run("prepare", {"kind": "write", "address": 0x20000000, "data": "AA"})
+    rig.run("openocd_command", {"command": "halt"})
+    with pytest.raises(ToolError, match="失效"):
+        rig.run("execute", {"token": plan["token"]})
+
+
 def test_a_probe_held_by_openocd_stays_listed_when_its_driver_cannot_see_it():
     rig = Rig(demo="no_probes")  # The probe driver finds nothing, as with a CMSIS-DAP v2 held open.
     try:

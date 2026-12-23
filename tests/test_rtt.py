@@ -361,6 +361,19 @@ def test_internal_read_bug_is_not_mislabeled_as_probe_loss(capture, monkeypatch)
     assert not any(e["event"] == "rtt_connection" and not e["connected"] for e in events)
 
 
+def test_automatic_reconnect_invalidates_a_prepared_write(capture):
+    service, _, clock = capture
+    service.rtt.start({"address": 0x20010000})
+    drive(service, clock, 2)
+    plan = service.prepare({"kind": "write", "address": 0, "data": "A5"})
+    service.backend.disconnect()
+    drive(service, clock, 20)
+    assert service.backend.connected and service.rtt.state == "running"
+    with pytest.raises(ToolError, match="失效"):
+        service.execute(plan["token"], OperationContext())
+    assert service.backend.read(0, 1) == b"\xff"
+
+
 def test_real_pyocd_transfer_error_records_diagnostic_and_reconnects(capture, monkeypatch):
     from pyocd.core.exceptions import TransferError
 
