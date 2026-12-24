@@ -26,6 +26,7 @@ from .models import (
     number,
 )
 from .probes import DEFAULT_BACKEND, PROBE_SCHEMA
+from .recovery import RECOVER_CONFIRMATION, recovery_target
 from .sampler import WatchSampler
 
 MAX_READ_RANGES = 256
@@ -79,6 +80,7 @@ class PreparedOperation:
     preserve: bool = True
     run_after: bool = False
     reset_before: bool = False
+    recovery: ConnectionConfig | None = None
 
 
 class OperationService:
@@ -128,9 +130,28 @@ class OperationService:
         return {"token": token, "kind": operation.kind, **summary}
 
     def prepare(self, params: dict) -> dict:
-        self._require_connected()
         self._prepared.clear()
         kind = params.get("kind")
+        if kind == "recover":
+            # Protected cores can reject a normal connection. No USB access until confirmed.
+            connection = params.get("connection")
+            if not isinstance(connection, dict):
+                raise ToolError("Recover 需要明确指定探针和目标芯片")
+            if not connection.get("target"):
+                raise ToolError("Recover 需要明确指定目标芯片")
+            config = ConnectionConfig.from_dict(connection)
+            target = recovery_target(config)
+            self._check_recovery(config)
+            return self._put_plan(
+                PreparedOperation(kind, recovery=config),
+                {
+                    "target": target,
+                    "probe_id": config.probe_id,
+                    "probe_type": config.probe_type,
+                    "frequency": config.frequency,
+                },
+            )
+        self._require_connected()
         if kind == "program":
             # One file, or several programmed together; overlapping images are refused (IMAGE_OVERLAP).
             image_set = load_images(image_specs(params))
@@ -379,12 +400,52 @@ class OperationService:
             result["state_after"] = ""
         return result
 
+    def _check_recovery(self, config: ConnectionConfig) -> None:
+        if self.gdb.running or self.rtt.enabled or self.watch.active:
+            raise ToolError("请先停止 GDB、RTT 采集和变量观察，再执行 Recover")
+        if self.backend.connected and self.backend.config != config:
+            raise ToolError("Recover 参数与当前连接不一致，请断开连接后重新选择目标")
+
+    def _recover(self, params: dict, ctx: OperationContext) -> dict:
+        plan = self._prepared.pop(params.get("token", ""), None)
+        if plan is None or plan[0] is not self.backend.config or plan[1].recovery is None:
+            raise ToolError("Recover 预览已失效，请重新确认")
+        if params.get("confirmation") != RECOVER_CONFIRMATION:
+            raise ToolError("未确认 Recover，未执行擦除")
+        config = plan[1].recovery
+        self._check_recovery(config)
+        ctx.check_cancel()
+        try:
+            self.backend.recover(config, ctx)
+            # ERASEALL cannot be cancelled. Finish verification even if a late cancel arrives.
+            verify = OperationContext(emit=ctx.emit)
+            regions = [r for r in self.backend.regions() if r.kind == "flash" and r.erasable]
+            if len(regions) != 1 or regions[0].start != 0 or regions[0].length <= 0:
+                raise ToolError("Recover 已执行，但无法确认主 RRAM 查空范围")
+            self._verify_blank(0, regions[0].length, verify)
+            return {"verified_bytes": regions[0].length, "connected": False}
+        finally:
+            self.backend.disconnect()
+
+    def _verify_blank(self, start: int, length: int, ctx: OperationContext) -> None:
+        actual = self._read_chunks(start, length, ctx, "擦除查空")
+        bad = next((i for i, byte in enumerate(actual) if byte != 0xFF), None)
+        if bad is not None:
+            address = start + bad
+            raise ToolError(
+                f"擦除查空失败：0x{address:08X} 读回 0x{actual[bad]:02X}，期望 0xFF",
+                code="ERASE_VERIFY_MISMATCH",
+                details={"address": address, "expected": 0xFF, "actual": actual[bad]},
+            )
+
     def execute(self, token: str, ctx: OperationContext, *, require_reset: bool = False) -> dict:
         self._require_connected()
         plan = self._prepared.pop(token, None)
         if plan is None or plan[0] is not self.backend.config:
             raise ToolError("操作预览已失效，请重新预览后执行")
         operation = plan[1]
+        if operation.kind == "recover":
+            raise ToolError("Recover 必须单独确认，不能通过普通擦除执行")
         ctx.check_cancel()
         self.backend.halt()
         try:
@@ -424,10 +485,7 @@ class OperationService:
             else:
                 self.backend.erase(list(operation.units), ctx)
             for span in self._summarize_units(list(operation.units)):
-                actual = self._read_chunks(span["address"], span["length"], ctx, "擦除查空")
-                bad = next((i for i, byte in enumerate(actual) if byte != 0xFF), None)
-                if bad is not None:
-                    raise ToolError(f"擦除查空失败：0x{span['address'] + bad:08X} 非 0xFF")
+                self._verify_blank(span["address"], span["length"], ctx)
             return {"message": "擦除完成，列出的 Flash 范围已读回查空；目标保持暂停", "state": "HALTED"}
         except BaseException:
             # A cancellation or transport failure must not start partially written firmware.
@@ -465,7 +523,9 @@ class OperationService:
             self.gdb.stop("disconnect")
             self.rtt.stop(command)
             self.watch.stop(command)
-        pausing = command in PAUSING_COMMANDS
+        pausing = command in PAUSING_COMMANDS and not (
+            command == "prepare" and params.get("kind") == "recover"
+        )
         suspended = self.rtt.suspend_operation() if pausing else False
         watching = self.watch.suspend_operation() if pausing else False
         success = False
@@ -616,6 +676,8 @@ class OperationService:
             return {"connected": False}
         if command == "prepare":
             return self.prepare(params)
+        if command == "recover":
+            return self._recover(params, ctx)
         if command == "discard":
             self._prepared.clear()
             return {}

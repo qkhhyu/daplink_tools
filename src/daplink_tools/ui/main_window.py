@@ -63,6 +63,7 @@ from daplink_tools.core.compare import backup_source, chip_source, compare, file
 from daplink_tools.core.images import MAX_IMAGES
 from daplink_tools.core.models import ToolError
 from daplink_tools.core.probes import type_name
+from daplink_tools.core.recovery import RECOVER_CONFIRMATION, recovery_target
 from daplink_tools.paths import (
     absolute_path,
     default_backup_dir,
@@ -122,6 +123,7 @@ OPENOCD_NO_FLASH = (
     "读写内存、RTT、变量、诊断和 GDB 服务照常可用。需要烧录时请在连接设置中改用 pyOCD 后端。"
 )
 PHASES = {
+    "recover": "Recover 解锁中，请勿断电…",
     "discover": "查找探针…",
     "connect": "连接目标…",
     "disconnect": "断开连接…",
@@ -163,6 +165,7 @@ EXECUTE_FAILURES = {
     "erase_all": "整片擦除失败",
 }
 FAILURES = {
+    "recover": "Recover 失败",
     "discover": "查找探针失败",
     "connect": "连接失败",
     "disconnect": "断开失败",
@@ -707,6 +710,7 @@ class MainWindow(QMainWindow):
         self.memory.export_requested.connect(self._export_memory)
         self.erase.erase_range_requested.connect(self._erase_range)
         self.erase.erase_all_requested.connect(self._erase_all)
+        self.erase.recover_requested.connect(self._recover)
         backup = self.backup
         backup.backup_requested.connect(self._backup)
         backup.restore_requested.connect(self._restore_backup)
@@ -1355,6 +1359,12 @@ class MainWindow(QMainWindow):
         self.memory.set_result_actions_enabled(free)
         self.erase.erase_range_button.setEnabled(allowed("erase_range"))
         self.erase.erase_all_button.setEnabled(allowed("erase_all"))
+        self.erase.recover_button.setEnabled(allowed("recover"))
+        self.erase.recover_button.setToolTip(
+            "仅支持 pyOCD + CMSIS-DAP 和内置 nRF54L15 / nRF54LM20A"
+            if capabilities is not None and "recover" not in capabilities
+            else "无需先连接 CPU。请先停止 RTT、变量观察和 GDB 服务"
+        )
         # Through OpenOCD without a flash bank the Flash cannot be written: say so where it is missed.
         flashless = (
             capabilities is not None
@@ -1502,7 +1512,9 @@ class MainWindow(QMainWindow):
         for widget in (self.task_progress, self.task_time, self.task_cancel):
             widget.setVisible(active and not inline)
         self.task_cancel.setEnabled(
-            active and not (self._flow and (self._flow.cancelled or self._flow.local))
+            active
+            and self._command != "recover"
+            and not (self._flow and (self._flow.cancelled or self._flow.local))
         )
         if active:
             self._done_timer.stop()
@@ -1620,6 +1632,8 @@ class MainWindow(QMainWindow):
         return True
 
     def _cancel(self) -> None:
+        if self._command == "recover" and self._flow and self._flow.kind == "recover":
+            return
         if self._flow is None and (not self.client.busy or self._lane):
             return
         if self._flow is not None and self._flow.local and not self.client.busy:
@@ -1698,6 +1712,17 @@ class MainWindow(QMainWindow):
     def _erase_all(self) -> None:
         if self._start_flow("erase_all", "erase"):
             self._with_connection(lambda: self._submit("prepare", {"kind": "erase_all"}))
+
+    def _recover(self) -> None:
+        # A locked core may refuse a normal connection. Only select the probe here.
+        try:
+            config = self.connection.config()
+            recovery_target(config)
+        except ToolError as exc:
+            self.erase.show_banner("error", "无法执行 Recover", str(exc))
+            return
+        if self._start_flow("recover", "erase"):
+            self._submit("prepare", {"kind": "recover", "connection": config.to_dict()})
 
     # backups
 
@@ -2058,6 +2083,7 @@ class MainWindow(QMainWindow):
             "prepare": self._on_prepare,
             "discard": self._on_discard,
             "execute": self._on_execute,
+            "recover": self._on_recover,
             "verify": self._on_verify,
             "read": self._on_read,
             "read_ranges": self._on_read_ranges,
@@ -2169,7 +2195,9 @@ class MainWindow(QMainWindow):
             self._confirming = False
         if self._flow is not flow:
             return
-        if confirmed and not flow.cancelled:
+        if confirmed and not flow.cancelled and flow.kind == plan["kind"] == "recover":
+            self._submit("recover", {"token": plan["token"], "confirmation": RECOVER_CONFIRMATION})
+        elif confirmed and not flow.cancelled and "recover" not in (flow.kind, plan["kind"]):
             self._submit("execute", {"token": plan["token"]})
         else:
             self._append_log("INFO", "已放弃操作，没有写入或擦除任何数据")
@@ -2185,6 +2213,11 @@ class MainWindow(QMainWindow):
             self._finish("warning", "已取消", "没有写入或擦除任何数据。")
         else:
             self._finish(done="已放弃，没有写入")
+
+    def _on_recover(self, data: dict) -> None:
+        body = f"主 RRAM 已读回查空 {data['verified_bytes']:,} 字节，已断开连接。可重新连接并烧录。"
+        self._append_log("SUCCESS", f"Recover 完成：{body}")
+        self._finish("success", "Recover 完成", body)
 
     def _on_execute(self, data: dict) -> None:
         plan = self._plan or {}

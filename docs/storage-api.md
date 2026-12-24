@@ -315,7 +315,7 @@ result.write_report(path)       # 文本报告
 
 ## 本期不做
 
-- 不备份、不恢复 RAM；不写配置区；不做芯片 Recover。在 nRF54L15 上，pyOCD 内存图中的 Flash 就是 RRAM 和 UICR，两者都能备份；FICR 等不在内存图中的区域读不到，片外 QSPI Flash 不在内存映射中、需要专门的烧写算法，都不在本期范围。
+- 备份和恢复流程不处理 RAM，不写配置区，也不会触发[芯片 Recover](architecture.md#nrf54l-recover)。nRF54L15 的 pyOCD 内存图将 RRAM 和 UICR 列为 Flash。UICR 能否备份取决于目标是否允许读取，若返回 `FAULT ACK`，可单独备份主 RRAM。主区备份不包含配置区。FICR 等未映射区域和片外 QSPI Flash 不在本期范围。
 - 不把多个镜像合并导出为一个 HEX。core 已有 HEX 写出，需要时可以再加。
 - 元数据不记录芯片唯一 ID（与具体芯片有关，以后按目标再加）。
 - 比对只看字节，不做 ELF 符号级别的差异。

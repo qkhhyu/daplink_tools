@@ -1,4 +1,5 @@
 import errno
+import os
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,8 +10,9 @@ from pyocd.core.memory_map import FlashRegion, MemoryMap, RamRegion
 
 from daplink_tools.backends.probe_registry import ProbeRegistry
 from daplink_tools.backends.pyocd_backend import PyOcdBackend
-from daplink_tools.core.models import ConnectionConfig, OperationContext, ToolError
+from daplink_tools.core.models import ConnectionConfig, EraseUnit, OperationContext, ToolError
 from daplink_tools.core.probes import driver_status
+from daplink_tools.core.service import OperationService
 
 
 class FakeDriver:
@@ -63,6 +65,29 @@ def test_connection_disables_auto_erase_and_implicit_project_scripts(monkeypatch
     session.open.assert_called_once()
     backend.disconnect()
     session.close.assert_called_once()
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_session_construction_preserves_relative_output_directory(monkeypatch, tmp_path, fail):
+    monkeypatch.chdir(tmp_path)
+
+    def construct(probe, *, auto_open, options):
+        os.chdir(options["project_dir"])  # pyOCD Session.__init__
+        if fail:
+            raise RuntimeError("session failed")
+        return Mock()
+
+    monkeypatch.setattr("pyocd.core.session.Session", construct)
+    backend = PyOcdBackend(ProbeRegistry([FakeDriver("cmsisdap", [probe("A")])]))
+    monkeypatch.setattr(backend, "info", lambda: {})
+    config = ConnectionConfig(probe_id="A")
+    if fail:
+        with pytest.raises(RuntimeError, match="session failed"):
+            backend.connect(config)
+    else:
+        backend.connect(config)
+        backend.disconnect()
+    assert Path.cwd() == tmp_path
 
 
 def test_jlink_never_powers_the_target_or_opens_dialogs(monkeypatch):
@@ -195,6 +220,141 @@ def test_unerasable_configuration_region_is_excluded_from_full_erase():
     assert backend.regions()[1].writable is False
     with pytest.raises(ToolError):
         backend.erase_units(0xFFD000, 4)
+
+
+def rram_backend(monkeypatch, name="nrf54l"):
+    """Use pyOCD's built-in map, geometry and Flash.program_page with simulated target calls."""
+    from pyocd.core.target import Target
+    from pyocd.flash.flash import Flash
+    from pyocd.target import TARGET
+
+    target = Mock(spec=TARGET[name])
+    target.memory_map = TARGET[name].MEMORY_MAP.clone()
+    target.session = SimpleNamespace(options={"flash.timeout.program": 1})
+    target.get_state.return_value = Target.State.HALTED
+    region = target.memory_map.get_boot_memory()
+    flash = Flash(target, deepcopy(region.algo))
+    region.flash, flash.region = flash, region
+    memory = bytearray(b"\xff") * region.length
+    target.read_memory_block8.side_effect = lambda address, length: memory[address : address + length]
+    target.memory_map.get_region_for_address(0xFFD000).flash = Mock(page_buffers=[])
+    calls = []
+
+    def init(operation):
+        assert target.reset_and_halt.called
+        assert operation == flash.Operation.PROGRAM
+        flash._active_operation = operation
+
+    def run(pc, address, length, buffer, timeout):
+        assert pc == flash.flash_algo["pc_program_page"]
+        assert buffer >= flash.begin_stack and length == 4096
+        assert address % length == 0 and 0 <= address <= len(memory) - length
+        source, data = target.write_memory_block8.call_args.args
+        assert source == buffer and data == b"\xff" * length
+        calls.append(address)
+        memory[address : address + length] = data
+        return 0
+
+    monkeypatch.setattr(flash, "init", Mock(side_effect=init))
+    monkeypatch.setattr(flash, "cleanup", Mock())
+    monkeypatch.setattr(flash, "_call_function_and_wait", run)
+    monkeypatch.setattr(flash, "erase_all", Mock(side_effect=AssertionError("would erase configuration")))
+    monkeypatch.setattr(flash, "erase_sector", Mock(side_effect=AssertionError("erases only one word")))
+    backend = PyOcdBackend()
+    backend.config = ConnectionConfig(probe_id="test", target=name, reset_type="system")
+    backend.session = SimpleNamespace(target=target)
+    return backend, memory, flash, calls
+
+
+@pytest.mark.parametrize("name", ["nrf54l", "nrf54lm20a"])
+def test_rram_erase_all_clears_main_memory_without_hardware_eraseall(monkeypatch, name):
+    from pyocd.core.target import Target
+
+    backend, memory, flash, calls = rram_backend(monkeypatch, name)
+    memory[0] = memory[0xC808] = memory[-1] = 0
+    service = OperationService(backend)
+    plan = service.prepare({"kind": "erase_all"})
+    assert plan["erase_ranges"] == [{"address": 0, "length": len(memory)}]
+    backend.target.reset_and_halt.assert_not_called()
+    result = service.execute(plan["token"], OperationContext())
+    assert result["state"] == "HALTED" and memory == b"\xff" * len(memory)
+    assert calls == [0, 0xC000, len(memory) - 4096]
+    backend.target.reset_and_halt.assert_called_once_with(Target.ResetType.SYSTEM)
+    backend.target.mass_erase.assert_not_called()
+    flash.cleanup.assert_called_once()
+
+
+def test_rram_scans_after_reset_and_skips_programming_if_already_blank(monkeypatch):
+    backend, memory, flash, calls = rram_backend(monkeypatch)
+    memory[0xC808] = 0x42
+
+    def reset(reset_type):
+        memory[0xC808] = 0xFF
+
+    backend.target.reset_and_halt.side_effect = reset
+    service = OperationService(backend)
+    plan = service.prepare({"kind": "erase_all"})
+    service.execute(plan["token"], OperationContext())
+    flash.init.assert_not_called()
+    assert not calls and memory[0xC808] == 0xFF
+
+
+def test_rram_erase_reports_first_residual_byte_after_programming(monkeypatch):
+    backend, memory, flash, _ = rram_backend(monkeypatch)
+    memory[0xC808] = 0x42
+    monkeypatch.setattr(flash, "program_page", Mock())
+    service = OperationService(backend)
+    plan = service.prepare({"kind": "erase_all"})
+    with pytest.raises(ToolError, match="0x0000C808 读回 0x42") as error:
+        service.execute(plan["token"], OperationContext())
+    assert error.value.code == "ERASE_VERIFY_MISMATCH"
+    assert error.value.details == {"address": 0xC808, "expected": 0xFF, "actual": 0x42}
+    flash.program_page.assert_called_once()
+    backend.target.mass_erase.assert_not_called()
+
+
+@pytest.mark.parametrize("address, size", [(1, 4096), (0, 4), (0xFFD000, 4096)])
+def test_rram_invalid_page_rejected_before_reset(monkeypatch, address, size):
+    backend, _, flash, _ = rram_backend(monkeypatch)
+    with pytest.raises(ToolError, match="页边界"):
+        backend.erase([EraseUnit(address, size, "RRAM")], OperationContext())
+    backend.target.reset_and_halt.assert_not_called()
+    flash.init.assert_not_called()
+
+
+def test_rram_range_clears_every_word_only_in_previewed_blocks(monkeypatch):
+    backend, memory, _, calls = rram_backend(monkeypatch)
+    memory[0xBFFF:0xD001] = b"\x55" * 4098
+    service = OperationService(backend)
+    plan = service.prepare({"kind": "erase_range", "address": 0xC808, "length": 2})
+    service.execute(plan["token"], OperationContext())
+    assert calls == [0xC000]
+    assert memory[0xBFFF:0xD001] == b"\x55" + b"\xff" * 4096 + b"\x55"
+
+
+def test_rram_cancel_between_pages_keeps_rest_and_cleans_up(monkeypatch):
+    from daplink_tools.core.models import Cancelled
+
+    backend, memory, flash, calls = rram_backend(monkeypatch)
+    memory[0] = memory[4096] = 0
+    ctx = OperationContext()
+    ctx.emit = lambda e: ctx.cancel.set() if e["event"] == "progress" else None
+    with pytest.raises(Cancelled):
+        backend.erase_chip(ctx)
+    assert calls == [0] and memory[4096] == 0
+    flash.cleanup.assert_called_once()
+
+
+def test_rram_erase_refuses_to_program_when_reset_did_not_halt(monkeypatch):
+    from pyocd.core.target import Target
+
+    backend, memory, flash, calls = rram_backend(monkeypatch)
+    backend.target.get_state.return_value = Target.State.SLEEPING
+    memory[0] = 0
+    with pytest.raises(ToolError, match="暂停"):
+        backend.erase_chip(OperationContext())
+    flash.init.assert_not_called()
+    assert not calls and memory[0] == 0
 
 
 def test_programming_forces_sector_strategy_and_neighbor_preservation(monkeypatch):

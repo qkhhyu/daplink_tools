@@ -48,6 +48,20 @@ def probes(found: dict) -> dict[str, dict]:
     return {probe["id"]: probe for probe in found["probes"]}
 
 
+def test_recover_after_openocd_disconnect_uses_the_selected_probe_backend(rig):
+    rig.run("connect", OPENOCD)
+    connection = {"probe_id": PROBE, "target": "nrf54l"}
+    with pytest.raises(ToolError, match="不一致"):
+        rig.run("prepare", {"kind": "recover", "connection": connection})
+    assert rig.openocd.connected
+    rig.run("disconnect")
+    plan = rig.run("prepare", {"kind": "recover", "connection": connection})
+    result = rig.run("recover", {"token": plan["token"], "confirmation": "RECOVER"})
+    assert result["verified_bytes"] == 0x17D000
+    assert rig.router.active is rig.primary
+    assert not rig.router.connected and not rig.openocd.connected
+
+
 def test_discovery_says_which_backends_can_use_each_probe(rig):
     found = rig.run("discover")
     listed = probes(found)

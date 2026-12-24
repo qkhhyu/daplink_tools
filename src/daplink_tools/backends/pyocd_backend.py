@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import errno
+import os
 import time
 import traceback
 from tempfile import TemporaryDirectory
@@ -23,7 +24,9 @@ from daplink_tools.core.probes import (
     require_backend,
     type_name,
 )
+from daplink_tools.core.recovery import recovery_capabilities
 
+from .nrf54_recovery import NordicRecovery
 from .probe_registry import ProbeRegistry
 
 # nRF54L series: pyOCD names both memories "flash"; show what they are.
@@ -126,6 +129,18 @@ class PyOcdBackend:
         return sorted(TARGET)
 
     def connect(self, config: ConnectionConfig) -> dict:
+        self._open(config)
+        try:
+            return self.info()
+        except BaseException:
+            self.disconnect()
+            raise
+
+    def recover(self, config: ConnectionConfig, ctx: OperationContext) -> None:
+        recovery = NordicRecovery(config, ctx)
+        self._open(config, recovery)
+
+    def _open(self, config: ConnectionConfig, recovery: NordicRecovery | None = None) -> None:
         from pyocd.core.session import Session
 
         require_backend(config)  # OpenOCD connections go to the OpenOCD backend (backends/router.py).
@@ -134,7 +149,7 @@ class PyOcdBackend:
         options = {
             "target_override": config.target,
             "frequency": config.frequency,
-            "connect_mode": config.connect_mode,
+            "connect_mode": "halt" if recovery else config.connect_mode,
             "dap_protocol": "swd",  # SWD only for now; a probe that also speaks JTAG changes nothing.
             "auto_unlock": False,
             "resume_on_disconnect": False,
@@ -153,22 +168,36 @@ class PyOcdBackend:
             options["jlink.non_interactive"] = True
         if config.pack:
             options["pack"] = [config.pack]
-        session = Session(probe, auto_open=False, options=options)
+        # pyOCD changes the process cwd while constructing a session. Keep its isolated
+        # project for script lookup, but never leave user output in that temporary folder.
+        cwd = os.getcwd()
         try:
+            session = Session(probe, auto_open=False, options=options)
+        finally:
+            os.chdir(cwd)
+        try:
+            if recovery:
+                session.delegate = recovery
             session.open()
+            if recovery:
+                if not recovery.completed:
+                    raise ToolError("未执行 CTRL-AP Recover，请检查 pyOCD 目标支持")
+                session.target.halt()
+                session.target.flush()
+                if session.target.get_state().name != "HALTED":
+                    raise ToolError("Recover 后未能暂停目标，无法查空")
         except Exception as exc:
             traceback.print_exc()  # stderr reaches the UI log as diagnostics
             self._close_quietly(session)
+            if isinstance(exc, ToolError):
+                raise
+            if recovery and recovery.started:
+                raise ToolError(f"Recover 已发出，无法确认擦除结果：{exc}") from exc
             raise _open_failure(exc, config) from exc
         except BaseException:
             self._close_quietly(session)
             raise
         self.session, self.config = session, config
-        try:
-            return self.info()
-        except BaseException:
-            self.disconnect()
-            raise
 
     @staticmethod
     def _close_quietly(session) -> None:
@@ -252,6 +281,7 @@ class PyOcdBackend:
                 "write",
                 "erase_range",
                 "erase_all",
+                *recovery_capabilities(self.config),
                 "control",
                 "rtt",
                 "watch",
@@ -455,7 +485,70 @@ class PyOcdBackend:
         self.target.write_memory_block8(address, data)
         self.target.flush()
 
+    def _uses_nrf54l_rram(self) -> bool:
+        from pyocd.target.builtin.target_nRF54L15 import NRF54L15
+        from pyocd.target.builtin.target_nRF54LM20A import NRF54LM20A
+
+        return isinstance(self.target, (NRF54L15, NRF54LM20A))
+
+    def _erase_rram(self, units: list[EraseUnit], ctx: OperationContext) -> None:
+        """Blank only the confirmed main RRAM pages on the built-in nRF54L targets.
+
+        pyOCD 0.45.1 maps 4 KiB sectors but its EraseSector writes one 32-bit word.
+        EraseChip uses RRAMC.ERASEALL, which also affects configuration memory.
+        RRAM supports overwriting both bit values directly through ProgramPage.
+        """
+        region = self.target.memory_map.get_boot_memory()
+        if (
+            region is None
+            or region.start != 0
+            or not region.is_flash
+            or not region.is_erasable
+            or region.flash is None
+            or region.page_size != 4096
+            or not units
+            or any(
+                unit.size != region.page_size
+                or unit.address % region.page_size
+                or not region.contains_range(start=unit.address, length=unit.size)
+                for unit in units
+            )
+        ):
+            raise ToolError("擦除范围与 nRF54L 主 RRAM 页边界不符，已停止操作")
+        ctx.check_cancel()
+        self._prepare_flash(ctx)
+        ctx.log(f"nRF54L 主 RRAM 擦除：复位并暂停，检查 {len(units)} 页，跳过空白页，不擦除配置区")
+        state = self.control("reset_halt", self.config.reset_type)["state"]
+        if state != "HALTED":
+            raise ToolError(f"复位后目标未暂停（{state}），已停止擦除")
+        flash = region.flash
+        blank = b"\xff" * region.page_size
+        started = False
+        written = 0
+        try:
+            for index, unit in enumerate(units):
+                ctx.check_cancel()
+                data = self.read(unit.address, unit.size)
+                if len(data) != unit.size:
+                    raise ToolError(f"RRAM 页 0x{unit.address:08X} 读取不完整，已停止擦除")
+                if data != blank:
+                    if not started:
+                        started = True
+                        flash.init(flash.Operation.PROGRAM)
+                    ctx.check_cancel()
+                    flash.program_page(unit.address, blank)
+                    written += 1
+                ctx.progress("擦除", (index + 1) / len(units))
+        finally:
+            if started:
+                flash.cleanup()
+        self.target.flush()
+        ctx.log(f"RRAM 已写入 {written} 页，跳过 {len(units) - written} 个空白页，开始读回查空")
+
     def erase(self, units: list[EraseUnit], ctx: OperationContext) -> None:
+        if self._uses_nrf54l_rram():
+            self._erase_rram(units, ctx)
+            return
         self.halt()
         active = None  # Load and init the algorithm once per region, not once per sector.
         try:
@@ -476,10 +569,14 @@ class PyOcdBackend:
         self.target.flush()
 
     def erase_chip(self, ctx: OperationContext) -> None:
-        self.halt()
         regions = self._flash_regions()
         if not regions:
             raise ToolError("当前目标没有支持擦除的 Flash 区域")
+        if self._uses_nrf54l_rram():
+            units = [unit for region in regions for unit in self.erase_units(region.start, region.length)]
+            self._erase_rram(units, ctx)
+            return
+        self.halt()
         for index, region in enumerate(regions):
             ctx.check_cancel()
             flash = region.flash

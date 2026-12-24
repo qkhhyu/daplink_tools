@@ -27,6 +27,7 @@ from daplink_tools.core.probes import (
     require_backend,
     type_name,
 )
+from daplink_tools.core.recovery import recovery_capabilities, recovery_target
 
 # (serial number, description, vendor) of the simulated probes; all of them reach the same target.
 DEMO_PROBES = {
@@ -176,6 +177,7 @@ class DemoBackend:
                 "write",
                 "erase_range",
                 "erase_all",
+                *recovery_capabilities(self.config),
                 "control",
                 "rtt",
                 "watch",
@@ -334,6 +336,15 @@ class DemoBackend:
 
     def erase_chip(self, ctx: OperationContext) -> None:
         self.erase(self.erase_units(0, self._regions[0].length), ctx)
+
+    def recover(self, config: ConnectionConfig, ctx: OperationContext) -> None:
+        recovery_target(config)
+        self.connect(config)
+        self.halt()
+        ctx.check_cancel()
+        for region in self._regions:
+            if region.kind == "flash":
+                self._memory[region.start][:] = b"\xff" * region.length
 
     def control(self, action: str, reset_type: str) -> dict:
         if action not in {"halt", "resume", "reset", "reset_halt"}:

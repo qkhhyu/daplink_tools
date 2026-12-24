@@ -95,7 +95,7 @@ UI 的选择保留和配置存储分别处理：界面内部可保存 opaque key
 | `actual_frequency` | 可确认的实际 Hz；不知道时为 null。现有 frequency 继续表示请求值 |
 | `transport_capabilities` | 已知的探针传输能力；仍不能用来代替业务 capabilities |
 
-业务 capabilities 继续使用已有字符串：program、verify、read、write、erase_range、erase_all、control、rtt。只返回已实现且当前目标可使用的能力，不因 J-Link 型号或 SDK 的能力而承诺本工具具备额外功能。
+业务 capabilities 继续使用已有字符串：program、verify、read、write、erase_range、erase_all、control、rtt；recover 只在 pyOCD + CMSIS-DAP 连接内置 nRF54L15 / nRF54LM20A 时出现（见 [nRF54L Recover](architecture.md#nrf54l-recover)）。只返回已实现且当前目标可使用的能力，不因 J-Link 型号或 SDK 的能力而承诺本工具具备额外功能。
 
 `--demo` 仍是显式模拟运行环境，不是 ConnectionConfig 的新 backend 类型。模拟描述沿用 backend=pyocd 并带 simulated=true，禁止因此打开实际驱动；真实驱动失败不能回退到模拟器。
 

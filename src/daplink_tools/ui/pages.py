@@ -43,6 +43,7 @@ from daplink_tools.backends.openocd_process import bundled
 from daplink_tools.core.images import MAX_IMAGES, overlap_message
 from daplink_tools.core.models import ConnectionConfig, ToolError, address_range, hex_bytes, number
 from daplink_tools.core.probes import BACKENDS, DEFAULT_PROBE_TYPE, type_name
+from daplink_tools.core.recovery import RECOVER_CONFIRMATION
 
 from . import icons, theme
 from .debug_panel import GdbCard, OpenOcdConsole
@@ -1792,6 +1793,7 @@ class MemoryPage(Page):
 class ErasePage(Page):
     erase_range_requested = Signal()
     erase_all_requested = Signal()
+    recover_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__("擦除", "执行前列出按擦除块对齐后的实际范围，确认后才会擦除", parent)
@@ -1844,6 +1846,24 @@ class ErasePage(Page):
             "整片擦除…", self.erase_all_requested.emit, variant="danger", icon_name="erase"
         )
         actions.addWidget(self.erase_all_button)
+        layout.addLayout(actions)
+        self.body.addWidget(frame)
+
+        frame, layout = card(
+            "Recover · 恢复解锁",
+            "仅支持 pyOCD + CMSIS-DAP 的内置 nRF54L15 / nRF54LM20A。普通连接失败时也可直接选择探针执行。",
+        )
+        layout.addWidget(
+            label(
+                "将清空固件和 settings，并可能清除 UICR、SICR 等配置。请先备份可读数据。", "hint", wrap=True
+            )
+        )
+        actions = QHBoxLayout()
+        actions.addStretch(1)
+        self.recover_button = button(
+            "Recover 解锁…", self.recover_requested.emit, variant="danger", icon_name="erase"
+        )
+        actions.addWidget(self.recover_button)
         layout.addLayout(actions)
         self.body.addWidget(frame)
         self.body.addStretch(1)
@@ -2097,12 +2117,15 @@ class PlanDialog(QDialog):
         "restore": "确认恢复备份",
         "erase_range": "确认范围擦除",
         "erase_all": "确认整片擦除",
+        "recover": "确认 Recover 恢复解锁",
     }
 
     def __init__(self, plan: dict, device: dict, demo: bool = False, parent=None):
         super().__init__(parent)
         kind = plan["kind"]
-        erase = kind.startswith("erase")
+        erase = kind.startswith("erase") or kind == "recover"
+        if kind == "recover":
+            device = plan
         self.setWindowTitle(self.TITLES[kind])
         self.setMinimumWidth(580)
         layout = QVBoxLayout(self)
@@ -2169,6 +2192,15 @@ class PlanDialog(QDialog):
             variant="danger" if erase else "primary",
             icon_name="erase" if erase else "upload",
         )
+        if kind == "recover":
+            self.confirm_button.setText("执行 Recover")
+            self.confirm_button.setEnabled(False)
+            self.confirmation = QLineEdit()
+            self.confirmation.setPlaceholderText(f"输入 {RECOVER_CONFIRMATION} 确认永久擦除")
+            self.confirmation.textChanged.connect(
+                lambda value: self.confirm_button.setEnabled(value == RECOVER_CONFIRMATION)
+            )
+            layout.addWidget(self.confirmation)
         # Enter should never confirm a destructive action by accident.
         self.cancel_button.setDefault(True)
         self.confirm_button.setAutoDefault(False)
@@ -2181,6 +2213,12 @@ class PlanDialog(QDialog):
     @staticmethod
     def rows(plan: dict) -> list[tuple[str, str, bool]]:
         kind = plan["kind"]
+        if kind == "recover":
+            return [
+                ("探针序列号", plan["probe_id"], True),
+                ("所选目标", f"{plan['target']} · SWD {frequency_text(plan['frequency'])}", False),
+                ("操作", "CTRL-AP ERASEALL · 复位后读回主 RRAM 查空并断开连接", False),
+            ]
         rows = []
         if kind == "restore":
             backup = plan.get("backup") or {}
@@ -2236,6 +2274,11 @@ class PlanDialog(QDialog):
     @staticmethod
     def warning(plan: dict) -> tuple[str, str]:
         kind = plan["kind"]
+        if kind == "recover":
+            return (
+                "不可撤销，确认后无法取消",
+                "将永久清空固件和 settings，可能清除 UICR、SICR 等配置。请核对所选探针连接的实际芯片，执行期间请勿断电。",
+            )
         if kind == "erase_all":
             return (
                 "全部可擦除 Flash 将被清空",

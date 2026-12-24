@@ -13,6 +13,7 @@ from daplink_tools.core.models import ToolError
 from daplink_tools.settings import load_profile, save_profile
 from daplink_tools.ui import theme
 from daplink_tools.ui.main_window import PAGES, MainWindow
+from daplink_tools.ui.pages import PlanDialog
 from daplink_tools.ui.widgets import AutoStack, label
 
 
@@ -205,6 +206,36 @@ def test_erase_range_reviews_aligned_plan_and_erases(qtbot, window, tmp_path, mo
     window.memory.length.setText("64")
     window._read()
     qtbot.waitUntil(lambda: idle(window) and window.memory.model.raw == b"\xff" * 64, timeout=10000)
+
+
+@pytest.mark.parametrize("confirm", [False, True])
+def test_recover_from_disconnected_erase_page(qtbot, window, monkeypatch, confirm):
+    def review(dialog):
+        assert dialog.cancel_button.isDefault()
+        assert not dialog.confirm_button.isEnabled()
+        dialog.confirmation.setText("recover")
+        assert not dialog.confirm_button.isEnabled()
+        if confirm:
+            dialog.confirmation.setText("RECOVER")
+            assert dialog.confirm_button.isEnabled()
+            click(qtbot, dialog.confirm_button)
+        else:
+            click(qtbot, dialog.cancel_button)
+        return dialog.result()
+
+    monkeypatch.setattr(PlanDialog, "exec", review)
+    window._navigate(2)
+    assert not window.connected
+    click(qtbot, window.erase.recover_button)
+    qtbot.waitUntil(lambda: idle(window), timeout=10000)
+    assert not window.connected
+    assert "→ prepare" in log(window) and "→ connect" not in log(window)
+    assert ("→ recover" in log(window)) == confirm
+    if confirm:
+        assert window.erase.banner.level == "success"
+        assert "1,560,576" in log(window)
+    else:
+        assert "→ discard" in log(window)
 
 
 def test_declining_a_write_leaves_memory_unchanged(qtbot, window, monkeypatch):

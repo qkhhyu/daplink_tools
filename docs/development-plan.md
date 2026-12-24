@@ -15,7 +15,7 @@
 | F5 串口与自动验证 | COM 文本/HEX 收发和记录；声明式烧录→复位→等待 RTT/串口条件→报告 | 串口不占用 SWD 会话；条件、超时、取消可追溯；自动流程没有任意代码执行入口 | 串口事件与流程状态先定接口，日志格式复用，界面独立实现；接口见 [串口接口](serial-api.md)、[自动验证接口](flow-api.md)（模拟模式接通，实机待验证） |
 | F6 调试后端 | OpenOCD 后端、GDB 服务启停、端口与探针所有权 | 外部进程和资源能回收；不与现有 pyOCD 会话争用同一探针；能力按实现和目标开放 | 先固定后端生命周期和 GDB 状态接口，再开发后端与界面；接口见 [调试服务接口](debug-api.md)（模拟模式接通，实机待验证） |
 
-ST-Link 可在 F1 的身份和驱动注册机制完成后作为独立增量加入；F1 首个交付只要求 CMSIS-DAP + J-Link。SWO、芯片专属 Recover、多核、安全域和生产批量流程独立排期，不与首个多探针交付捆绑。便携打包已完成：`scripts/build_exe.py` 生成单个 exe 或文件夹版，带 pyOCD 和 OpenOCD，生成后自检，见[便携版打包](packaging.md)。
+ST-Link 可在 F1 的身份和驱动注册机制完成后作为独立增量加入；F1 首个交付只要求 CMSIS-DAP + J-Link。SWO、多核、安全域和生产批量流程独立排期，不与首个多探针交付捆绑。芯片专属 Recover 已为 pyOCD 内置的 nRF54L15 / nRF54LM20A 实现（见[nRF54L Recover](architecture.md#nrf54l-recover)），经过模拟测试和实机标识读取，尚未在锁定芯片上验收。便携打包已完成：`scripts/build_exe.py` 生成单个 exe 或文件夹版，带 pyOCD 和 OpenOCD，生成后自检，见[便携版打包](packaging.md)。
 
 ## 通用设计框架
 

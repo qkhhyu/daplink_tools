@@ -82,7 +82,7 @@ UI 表单 → WorkerClient → QProcess stdin JSON行
 
 每个请求具有唯一任务 ID。工作进程启动先返回 `ready`，请求结果为 `result` 或 `error`；stdout 只传协议，库的其它输出进入 stderr。Qt 使用事件驱动读取两个管道，并以增量方式处理 UTF-8，硬件等待不会阻塞 UI 主线程。
 
-目前命令为 `discover`、`inspect`、`connect`、`disconnect`、`info`、`read`、`read_ranges`、`verify`、`prepare`、`execute`、`discard`、`control`，以及 `rtt_start`、`rtt_stop`、`rtt_pause`、`rtt_resume`、`rtt_status`、`rtt_send`、`rtt_record` 和 `watch_start`、`watch_pause`、`watch_resume`、`watch_stop`、`watch_status`，以及 `core_snapshot`、`read_mmio`，以及 `serial_ports`、`serial_open`、`serial_close`、`serial_set`、`serial_send`、`serial_status`、`serial_record`、`flow_run`、`gdb_start`、`gdb_stop`、`gdb_status`、`openocd_command`。`cancel` 由输入线程处理，不排在正在执行的长任务之后；`shutdown` 在空闲时停止采集、关闭 Session 后退出。
+目前命令为 `discover`、`inspect`、`connect`、`disconnect`、`info`、`read`、`read_ranges`、`verify`、`prepare`、`execute`、`discard`、`recover`（见 [nRF54L Recover](#nrf54l-recover)）、`control`，以及 `rtt_start`、`rtt_stop`、`rtt_pause`、`rtt_resume`、`rtt_status`、`rtt_send`、`rtt_record` 和 `watch_start`、`watch_pause`、`watch_resume`、`watch_stop`、`watch_status`，以及 `core_snapshot`、`read_mmio`，以及 `serial_ports`、`serial_open`、`serial_close`、`serial_set`、`serial_send`、`serial_status`、`serial_record`、`flow_run`、`gdb_start`、`gdb_stop`、`gdb_status`、`openocd_command`。`cancel` 由输入线程处理，不排在正在执行的长任务之后；`shutdown` 在空闲时停止采集、关闭 Session 后退出。
 
 客户端任一时刻只允许一个有限任务。RTT 启动请求返回后持续在 worker 空闲时轮询，不占用客户端 busy；无任务 ID 的 `rtt_*` 事件通过 `WorkerClient.rtt_event` 分发。stdout 由独立输出线程写入，最多暂存 256 个 RTT 数据事件，消费者过慢时汇总显示缺口，不丢命令结果；本地记录先于事件交付。启动只枚举探针，加载设置或项目配置都不会连接目标。工作进程保有连接，修改探针、芯片、时钟、Pack 或复位设置需要断开后重新连接。
 
@@ -104,7 +104,17 @@ Flash 编程只使用 sector 策略，不允许 `auto` 隐式选择全擦。`kee
 
 界面区分校验结果与运行状态：仅在返回 `RUNNING` 时显示“已复位运行”，`SLEEPING` 单独说明处于睡眠；要求运行却返回暂停、复位中、锁死或未知状态时显示警告。复位通信失败时保留后端诊断，顶部目标状态标为待确认。
 
-按范围擦除先根据目标算法计算完整擦除单元，跨未映射区、非 Flash 区或不可擦除区时拒绝操作；执行时每个 Flash 区域只加载并初始化一次算法，而不是每个扇区一次。镜像或写入地址落在不可擦除的配置区（如 nRF54L15 的 UICR）时，错误信息直接说明“本工具不写入配置区”。全片擦除只调用已声明为可擦除 Flash 区的算法；芯片算法仍可能对额外配置区产生影响，因此预览明确说明边界。擦除后对列出的 Flash 范围读回查空，首版期望擦除值为 0xFF。
+按范围擦除先根据目标算法计算完整擦除单元，跨未映射区、非 Flash 区或不可擦除区时拒绝操作。执行时每个 Flash 区域只加载并初始化一次算法。镜像或写入地址落在不可擦除的配置区（如 nRF54L15 的 UICR）时，错误信息直接说明“本工具不写入配置区”。默认整片擦除调用可擦除 Flash 区的算法，芯片算法仍可能影响额外配置区。擦除后对列出的范围读回查空，若有残留则返回 `ERASE_VERIFY_MISMATCH`，包含首个异常字节的地址、期望值和实际值。
+
+pyOCD 0.45.1 内置的 nRF54L15 和 nRF54LM20A 将主 RRAM 映射为 4 KiB 擦除块，但算法的 `EraseSector` 只写一个 32 位字，`EraseChip` 又会触发影响配置区的 RRAMC ERASEALL。后端利用 [RRAM 可直接改写各位](https://docs.nordicsemi.com/r/bundle/ps_nrf54l15/page/rramc.html-rram_write)的特性，统一按页执行范围擦除和整片擦除。先校验所有页都在主 RRAM 内，再按连接配置复位并确认暂停，逐页读取，仅对非空页调用 `ProgramPage` 写满 `0xFF`。全部为空时跳过算法初始化。最终查空仍覆盖全部预览页，失败时不会转入 Recover。
+
+### nRF54L Recover
+
+锁定的 CPU 可能无法完成常规连接，因此擦除页直接提交 `prepare {kind: "recover", connection: {...}}`。预览要求明确选择 pyOCD、CMSIS-DAP、完整探针序列号和内置目标，不加载 Pack。它不连接探针，只保存本次选择和一次性令牌。已有连接须与所选参数一致。GDB、RTT 和变量观察须先停止。
+
+用户输入 `RECOVER` 并确认后，界面提交独立的 `recover {token, confirmation: "RECOVER"}`。普通 `execute` 拒绝 Recover 令牌。后端精确匹配探针，以 `auto_unlock=False` 创建专用会话。`backends/nrf54_recovery.py` 在 pyOCD 已发现 CTRL-AP、尚未访问 CPU 时核对内置目标类、TARGETID 的厂商和系列字段及 CTRL-AP IDR。这些检查不能分辨同一探针上的同系列芯片，确认期间请勿更换接线。
+
+后端仅调用一次 `mass_erase()`。刷新复位请求、等待复位稳定并通知 pyOCD 后，继续初始化并暂停 CPU，读回主 RRAM 查空。查空不包含 UICR 和 SICR。擦除指令发出后不再接受取消，超时、断线或查空失败均不重试。专用会话结束时释放探针。
 
 ## 备份、比对与多镜像
 
@@ -162,7 +172,7 @@ OpenOCD 实现相同的后端契约，由适配器管理其进程与 Tcl 通道�
 
 指定记录目录后，采集开始即创建文本和/或 JSONL 文件。采集运行状态与文件保留状态分别管理：停止只关闭文件，保留文件列表、字节数和记录器对象，允许断开目标后通过 `rtt_record` 改名保留；下次开始和正常退出清理未保留文件。内部锁保护其它实例及停止后待保存的临时记录，改名失败的保留意愿可跨进程退出恢复。默认不删旧卷，空间不足只停止记录，不影响探针采集。桌面页面已接入这些记录事件和设置，见 [桌面界面设计](ui-design.md#rtt-终端页)。
 
-当前不提供 Recover、外设寄存器写入、多核选择，以及 GDB 与 RTT、变量采样同时使用。RTT 已有后端、命令行和桌面终端页，见 [UI 接入说明](rtt-ui-integration.md) 和 [桌面界面设计](ui-design.md#rtt-终端页)。当前目标列表提供 pyOCD 内置目标，额外 Pack 可显式载入，复杂多核和 Secure 地址别名仍需专门适配。
+当前不提供外设寄存器写入、多核选择，以及 GDB 与 RTT、变量采样同时使用。RTT 已有后端、命令行和桌面终端页，见 [UI 接入说明](rtt-ui-integration.md) 和 [桌面界面设计](ui-design.md#rtt-终端页)。当前目标列表提供 pyOCD 内置目标，额外 Pack 可显式载入，复杂多核和 Secure 地址别名仍需专门适配。
 
 ## 验证与发行边界
 

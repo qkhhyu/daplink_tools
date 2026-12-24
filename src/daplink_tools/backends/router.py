@@ -12,8 +12,9 @@ open a CMSIS-DAP v2 probe. No Qt imports.
 
 from __future__ import annotations
 
-from daplink_tools.core.models import ConnectionConfig
+from daplink_tools.core.models import ConnectionConfig, OperationContext
 from daplink_tools.core.probes import BUSY, descriptor, probe_key
+from daplink_tools.core.recovery import recovery_target
 
 OPENOCD = "openocd"
 
@@ -108,6 +109,12 @@ class BackendRouter:
             key = probe_key(config.probe_type, config.probe_id)
             target.probe_description = self._descriptions.get(key, "")
         return target.connect(config)
+
+    def recover(self, config: ConnectionConfig, ctx: OperationContext) -> None:
+        recovery_target(config)
+        self.disconnect()
+        self.active = self.primary
+        self.primary.recover(config, ctx)
 
     def disconnect(self) -> None:
         try:
