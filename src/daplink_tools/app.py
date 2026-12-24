@@ -5,6 +5,7 @@ import sys
 
 WORKER_FLAG = "--worker"
 OPENOCD_SIM_FLAG = "--openocd-sim"  # Hidden: the simulated OpenOCD of demo mode (backends/openocd_sim.py)
+SELF_CHECK_FLAG = "--self-check"  # Checks a build without hardware (selfcheck.py)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -12,7 +13,8 @@ def main(argv: list[str] | None = None) -> int:
 
     The worker is the same program started with ``--worker``. That keeps it reachable from a
     packaged executable, where ``python -m`` does not exist. Qt is never imported on that path.
-    Demo mode's simulated OpenOCD is reached the same way, with ``--openocd-sim``.
+    Demo mode's simulated OpenOCD is reached the same way, with ``--openocd-sim``, and the check of a
+    build with ``--self-check``.
     """
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == [WORKER_FLAG]:
@@ -23,6 +25,10 @@ def main(argv: list[str] | None = None) -> int:
         from .backends.openocd_sim import main as openocd_sim_main
 
         return openocd_sim_main(argv[1:])
+    if argv[:1] == [SELF_CHECK_FLAG]:
+        from .selfcheck import main as self_check_main
+
+        return self_check_main(argv[1:])
     return run_gui(argv)
 
 
@@ -46,12 +52,14 @@ def run_gui(argv: list[str]) -> int:
 
     from PySide6.QtWidgets import QApplication
 
+    from .ui import icons
     from .ui.main_window import MainWindow
 
     app = QApplication(sys.argv[:1])
     app.setOrganizationName("DAPLinkTools")
     app.setApplicationName("DAPLinkTools-Demo" if args.demo else "DAPLinkTools")
     app.setStyle("Fusion")
+    app.setWindowIcon(icons.app_icon())
     window = MainWindow(demo=args.demo, profile=args.profile, demo_scenario=args.demo_scenario)
     window.show()
     return app.exec()

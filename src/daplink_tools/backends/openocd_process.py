@@ -19,11 +19,13 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import Callable
 
 from daplink_tools.backends.demo_gdb import listen_socket, utc_timestamp
 from daplink_tools.core.errors import ToolError
 from daplink_tools.core.probes import BUSY, DRIVER_UNAVAILABLE, NOT_FOUND, TARGET_CONNECT_FAILED
+from daplink_tools.paths import tool_root
 
 START_FAILED = "OPENOCD_START_FAILED"
 COMMAND_FAILED = "OPENOCD_COMMAND_FAILED"
@@ -71,15 +73,46 @@ def find_executable(explicit: str = "") -> str:
     """The OpenOCD program to run, or "" when there is none.
 
     An explicit path (from the local settings) is used as given and never replaced by another program;
-    otherwise PATH, then ``C:\\Program Files*\\OpenOCD*\\bin`` and the xPack install folders.
+    otherwise the one that comes with the tool (``bundled_candidates``), then PATH, then
+    ``C:\\Program Files*\\OpenOCD*\\bin`` and the xPack install folders.
     """
     explicit = (explicit or "").strip()
     if explicit:
         return os.path.abspath(explicit) if os.path.isfile(explicit) else ""
+    bundled = next((path for path in bundled_candidates() if os.path.isfile(path)), "")
+    if bundled:
+        return os.path.abspath(bundled)
     found = shutil.which("openocd")
     if found:
         return os.path.abspath(found)
     return next((path for path in _install_candidates() if os.path.isfile(path)), "")
+
+
+def bundled_candidates() -> list[str]:
+    """OpenOCD that comes with the tool: an ``openocd`` folder beside the program (put there by hand), then
+    the copy inside the portable executable (scripts/build_exe.py, docs/packaging.md)."""
+    name = "openocd.exe" if sys.platform == "win32" else "openocd"
+    folders = [tool_root() / "openocd"]
+    inside = getattr(sys, "_MEIPASS", None)
+    if inside:
+        folders.append(Path(inside) / "openocd")
+    return [str(folder / "bin" / name) for folder in folders]
+
+
+def bundled(executable: str) -> bool:
+    """Whether ``executable`` is the copy inside the portable executable (shown as such, not its
+    temporary folder)."""
+    inside = getattr(sys, "_MEIPASS", None)
+    if not inside or not executable:
+        return False
+
+    def key(path: str) -> str:
+        return os.path.normcase(os.path.abspath(path))
+
+    try:
+        return os.path.commonpath([key(executable), key(inside)]) == key(inside)
+    except ValueError:  # Another drive
+        return False
 
 
 def _install_candidates() -> list[str]:

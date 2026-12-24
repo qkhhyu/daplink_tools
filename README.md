@@ -2,6 +2,17 @@
 
 基于 PySide6 和 pyOCD 的 CMSIS-DAP / DAPLink 桌面工具，也可通过 pyOCD 的 J-Link 驱动使用 J-Link。当前实现烧录、擦除、内存读写和目标控制；默认目标为 nRF54L15。RTT 已实现后端、命令行和桌面终端页；变量观察（按 ELF 变量或地址周期读取、曲线和记录）、诊断（故障快照分析、按 SVD 查看外设寄存器）、串口终端、自动验证（烧录→复位→等待 RTT 或串口输出→报告）、GDB 服务和 OpenOCD 后端已实现，目前只在模拟模式下验证。J-Link 支持目前只经过模拟和适配测试，尚未实机验证。
 
+## 便携版
+
+`dist\DAPLinkTools.exe` 是打包好的单个程序（约 52 MB），复制到另一台 Windows 10/11 电脑就能运行，不需要安装 Python；已包含 pyOCD 和 OpenOCD。只有使用 J-Link 探针时需要另装 SEGGER J-Link 软件包，没装时探针列表会提示。生成方法：
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e .[package]   # 只需一次
+.\.venv\Scripts\python.exe scripts\build_exe.py          # 加 --folder 生成启动更快的文件夹版和 zip
+```
+
+在另一台电脑上打不开或缺功能时，运行 `DAPLinkTools.exe --self-check`，查看程序旁的 `self-check.json`。详见[便携版打包](docs/packaging.md)。
+
 ## 启动桌面工具
 
 已建立本地 `.venv`。在当前电脑上双击 `run_gui.bat` 即可启动；首次换电脑时先运行 `setup_dev.bat`，需要 Python 3.10 或更高版本。
@@ -98,7 +109,7 @@ Flash 写入默认保留涉及擦除块中未覆盖的数据，仍会使用目�
 
 ## 架构与开发
 
-见 [实现架构](docs/architecture.md)、[界面设计](docs/ui-design.md)、[多探针接口](docs/probe-api.md)、[存储与固件接口](docs/storage-api.md)、[变量观察接口](docs/watch-api.md)、[故障与寄存器接口](docs/fault-api.md)、[串口接口](docs/serial-api.md)、[自动验证接口](docs/flow-api.md)、[调试服务接口](docs/debug-api.md)、[开发计划](docs/development-plan.md) 和 [功能与技术路线](docs/desktop-tool-design.md)。原始 BAT 保留不变，便于对照与回归。
+见 [实现架构](docs/architecture.md)、[界面设计](docs/ui-design.md)、[多探针接口](docs/probe-api.md)、[存储与固件接口](docs/storage-api.md)、[变量观察接口](docs/watch-api.md)、[故障与寄存器接口](docs/fault-api.md)、[串口接口](docs/serial-api.md)、[自动验证接口](docs/flow-api.md)、[调试服务接口](docs/debug-api.md)、[开发计划](docs/development-plan.md)、[便携版打包](docs/packaging.md) 和 [功能与技术路线](docs/desktop-tool-design.md)。原始 BAT 保留不变，便于对照与回归。
 
 ```powershell
 $env:QT_QPA_PLATFORM = "offscreen"
@@ -114,7 +125,7 @@ $env:QT_QPA_PLATFORM = "offscreen"
 
 测试仅使用模拟内存和 pyOCD 适配器替身，不连接真实目标；其中 nRF54L15 页缓冲测试使用 pyOCD 真实的 Flash / 烧录器代码，只模拟目标 RAM 和算法执行时序。
 
-硬件工作进程与窗口是同一个程序：`daplink-tools --worker` 启动后端，不导入 Qt。源码运行时用 `python -m daplink_tools --worker`；打包后（`sys.frozen`）直接用可执行文件加 `--worker`，不依赖 `python -m`。打包流程本身尚未实际验证。
+硬件工作进程与窗口是同一个程序：`daplink-tools --worker` 启动后端，不导入 Qt。源码运行时用 `python -m daplink_tools --worker`；打包后（`sys.frozen`）直接用可执行文件加 `--worker`，不依赖 `python -m`；打包后的自检会实际启动它（见[便携版打包](docs/packaging.md#自检)）。
 
 ## 现有脚本
 

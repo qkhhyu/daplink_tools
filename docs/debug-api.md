@@ -117,7 +117,7 @@ worker 记录目标的当前所有者 `owner`：
 
 | 字段 | 默认值 | 约束与含义 |
 | --- | --- | --- |
-| `executable` | `""` | 空时自动查找：本机设置的路径、PATH 中的 `openocd`、`C:\Program Files\OpenOCD*\bin\openocd.exe`、xPack 的默认安装目录 |
+| `executable` | `""` | 空时自动查找：程序旁的 `openocd` 文件夹、便携版自带的 OpenOCD、PATH 中的 `openocd`、`C:\Program Files\OpenOCD*\bin\openocd.exe`、xPack 的默认安装目录（见[便携版打包](packaging.md)） |
 | `interface` | `"interface/cmsis-dap.cfg"` | 脚本目录下的相对路径（不含 `..`），或绝对路径 |
 | `target_config` | `""` | 空时按目标查表：`nrf54l*` → `target/nordic/nrf54l.cfg`；查不到时必填 |
 | `commands` | `[]` | `init` 之前执行的额外配置命令，最多 32 条，每条最多 512 字符 |

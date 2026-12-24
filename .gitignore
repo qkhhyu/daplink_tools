@@ -25,6 +25,7 @@ __pycache__/
 /tools/
 /merged.hex
 /settings.local.json
+/self-check.json
 /profiles/*.local.json
 .env
 .env.*

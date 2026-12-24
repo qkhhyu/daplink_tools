@@ -10,7 +10,7 @@ import weakref
 from functools import lru_cache
 
 from PySide6.QtCore import QByteArray, QRectF, Qt
-from PySide6.QtGui import QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QLabel
 
@@ -87,6 +87,34 @@ def _render(name: str, color: str, size: int) -> QPixmap:
     renderer.render(painter, QRectF(0, 0, size, size))
     painter.end()
     return pixmap
+
+
+APP_SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
+
+
+def app_pixmap(size: int) -> QPixmap:
+    """The program's icon at ``size`` pixels: the chip of the navigation's mark, on the accent colour."""
+    result = QPixmap(size, size)
+    result.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(result)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(theme.LIGHT.accent))
+    radius = size * 0.22
+    painter.drawRoundedRect(QRectF(0, 0, size, size), radius, radius)
+    glyph = max(1, round(size * 0.7))
+    offset = (size - glyph) // 2
+    painter.drawPixmap(offset, offset, _render("chip", theme.LIGHT.accent_text, glyph))
+    painter.end()
+    return result
+
+
+def app_icon() -> QIcon:
+    """The window and taskbar icon; the packaged executable carries the same picture."""
+    result = QIcon()
+    for size in APP_SIZES:
+        result.addPixmap(app_pixmap(size))
+    return result
 
 
 @lru_cache(maxsize=512)

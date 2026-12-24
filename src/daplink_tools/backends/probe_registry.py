@@ -81,7 +81,8 @@ class JLinkDriver(PyOcdDriver):
             return driver_status(
                 "jlink",
                 "missing_dependency",
-                "未找到 J-Link 软件库。请安装 SEGGER J-Link Software and Documentation Pack，然后重启后端。",
+                "未找到 J-Link 软件库。请安装 SEGGER J-Link Software and Documentation Pack"
+                "（https://www.segger.com/downloads/jlink/），然后重启后端。",
             )
         except Exception as exc:
             return driver_status("jlink", "load_failed", f"J-Link 软件库无法加载：{exc}")

@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from daplink_tools.backends.openocd_process import bundled
 from daplink_tools.core.images import MAX_IMAGES, overlap_message
 from daplink_tools.core.models import ConnectionConfig, ToolError, address_range, hex_bytes, number
 from daplink_tools.core.probes import BACKENDS, DEFAULT_PROBE_TYPE, type_name
@@ -529,7 +530,13 @@ class ConnectionBar(QFrame):
         if driver is None:
             text, role = "刷新探针列表后显示检测到的 OpenOCD。", "secondary"
         elif driver.available:
-            where = "模拟进程，不访问硬件" if driver.simulated else driver.executable
+            where = (
+                "模拟进程，不访问硬件"
+                if driver.simulated
+                else "随工具提供"
+                if bundled(driver.executable)
+                else driver.executable
+            )
             text, role = f"已找到 OpenOCD {driver.version}：{where}", "success"
         elif driver.state == "missing_dependency":
             text, role = (
