@@ -13,7 +13,7 @@
 | F3 变量观察 | 指定地址和 ELF 符号读取；整数/浮点/数组；可配置周期和采样记录 | 类型、字节序、地址来源明确；前台任务优先；显示缓存有上限；运行中采样标明非原子快照 | 后端提供结构化采样流，UI 独立设计观察、历史和曲线呈现；接口见 [变量观察接口](watch-api.md)（已实现，软件接通） |
 | F4 故障与寄存器 | PC/LR/SP、Cortex-M 故障寄存器、受支持的堆栈帧解析、ELF 地址符号化、SVD 只读查看 | 报告保留原始值和解析依据；读不到的安全域/寄存器明确说明；不凭不完整信息伪造调用栈 | 先给离线故障快照和 SVD 样例，UI 可先完成报告与查看交互；接口见 [故障与寄存器接口](fault-api.md)（已实现，软件接通） |
 | F5 串口与自动验证 | COM 文本/HEX 收发和记录；声明式烧录→复位→等待 RTT/串口条件→报告 | 串口不占用 SWD 会话；条件、超时、取消可追溯；自动流程没有任意代码执行入口 | 串口事件与流程状态先定接口，日志格式复用，界面独立实现；接口见 [串口接口](serial-api.md)、[自动验证接口](flow-api.md)（模拟模式接通，实机待验证） |
-| F6 调试后端 | OpenOCD 后端、GDB 服务启停、端口与探针所有权 | 外部进程和资源能回收；不与现有 pyOCD 会话争用同一探针；能力按实现和目标开放 | 先固定后端生命周期和 GDB 状态接口，再开发后端与界面；接口见 [调试服务接口](debug-api.md)（模拟模式接通，实机待验证） |
+| F6 调试后端 | OpenOCD 后端、GDB 服务启停、端口与探针所有权 | 外部进程和资源能回收；不与现有 pyOCD 会话争用同一探针；能力按实现和目标开放 | 先固定后端生命周期和 GDB 状态接口，再开发后端与界面；接口见 [调试服务接口](debug-api.md)（模拟模式接通；pyOCD GDB 服务已实机验证，OpenOCD 待验证） |
 
 ST-Link 可在 F1 的身份和驱动注册机制完成后作为独立增量加入；F1 首个交付只要求 CMSIS-DAP + J-Link。SWO、多核、安全域和生产批量流程独立排期，不与首个多探针交付捆绑。芯片专属 Recover 已为 pyOCD 内置的 nRF54L15 / nRF54LM20A 实现（见[nRF54L Recover](architecture.md#nrf54l-recover)），经过模拟测试和实机标识读取，尚未在锁定芯片上验收。便携打包已完成：`scripts/build_exe.py` 生成单个 exe 或文件夹版，带 pyOCD 和 OpenOCD，生成后自检，见[便携版打包](packaging.md)。
 
@@ -178,6 +178,6 @@ flowchart TD
 - [x] OpenOCD 后端：查找程序与版本、经 Tcl 端口执行命令、Windows 作业对象保证进程随 worker 结束、连接与断开、读写内存、RTT、复位、GDB 端口、控制台；能力按目标配置开放（没有 flash bank 时不能烧录和擦除，界面写明原因）。（`backends/openocd_process.py`、`backends/openocd_backend.py`，`test_openocd_backend.py`）
 - [x] 后端路由：按连接设置使用 pyOCD 或 OpenOCD，切换时先让另一个释放探针；查找结果标出每个探针可用的后端和被 OpenOCD 占用的探针。（`backends/router.py`，`test_backend_router.py`）
 - [x] 界面：连接设置选择后端，本机设置保存 OpenOCD 程序、接口与目标配置；设备页的调试服务（端口、状态、客户端、复制 GDB 命令和 Cortex-Debug 配置）和 OpenOCD 控制台。（`ui/debug_panel.py`，`test_debug_ui.py`）
-- [ ] 实机验证（见下）。
+- [ ] 实机验证（见下）。pyOCD GDB 服务已于 2026-12-24 在 nRF54L15 上验证：arm-none-eabi-gdb 连接、断点、单步、断开，有客户端时停止；验证中修复了启动失败、停止后遗留客户端线程、停止后仍开着 HardFault 向量捕获三个问题（见[实机验证](debug-api.md#实机验证)）。
 
 实机待验证：见 [调试服务接口](debug-api.md#实机待验证)，主要是 arm-none-eabi-gdb 与 VS Code Cortex-Debug 经两种后端的连接、断点和单步，真实 OpenOCD 连接 DAPLink 和 nRF54L15 时的错误文字、能力和重启用时，以及拔出探针时 OpenOCD 的表现。

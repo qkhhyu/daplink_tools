@@ -131,39 +131,116 @@ def exchange(client: socket.socket, text: str) -> str:
             return data[start + 1 : end].decode()
 
 
-def test_pyocd_gdb_disables_the_extra_stdio_server(monkeypatch):
-    from types import SimpleNamespace
+def builtin_nrf54l15_server(monkeypatch, tmp_path, selected=0, port=0):
+    """pyOCD's own GDBServer on its built-in nRF54L15 target; only the CPU cores and USB are stand-ins."""
+    from unittest.mock import Mock
 
-    from pyocd import gdbserver
-    from pyocd.core.options_manager import OptionsManager
+    from pyocd.core.session import Session
+    from pyocd.coresight.cortex_m import CortexM
+    from pyocd.tools.lists import StubProbe
+
+    from daplink_tools.debug.pyocd_server import PyOcdGdbServer
+
+    monkeypatch.chdir(tmp_path)  # Constructing a session changes to its project folder.
+    options = {"target_override": "nrf54l", "no_config": True, "project_dir": str(tmp_path)}
+    session = Session(StubProbe(), auto_open=False, options=options)
+    monkeypatch.setattr(Session, "is_open", property(lambda self: True))
+    target = session.target
+    assert type(target).__name__ == "NRF54L15" and not hasattr(target, "ap")
+    cores = {number: Mock(spec=CortexM, ap=Mock(address=number)) for number in (0, 1)}
+    for core in cores.values():
+        # A client session lists the core's registers for GDB.
+        core.get_target_context.return_value.core.core_registers.iter_matching.return_value = []
+        core.get_vector_catch.return_value = 0  # What the target had: no vector catch.
+    target.cores.update(cores)
+    target.selected_core = selected
+    return PyOcdGdbServer(session, port, True), cores
+
+
+@pytest.mark.parametrize("selected", [0, 1])
+def test_pyocd_gdb_serves_the_selected_core_of_the_builtin_nrf54l15(monkeypatch, tmp_path, selected):
+    """Given no core, GDBServer served the whole SoC: "'NRF54L15' object has no attribute 'ap'"."""
+    from unittest.mock import call
+
+    from pyocd.core.target import Target
     from pyocd.utility.stdio import StdioHandler
 
-    from daplink_tools.debug.pyocd_server import PyOcdGdbServer
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    server, cores = builtin_nrf54l15_server(monkeypatch, tmp_path, selected, port)
+    session = server._server.session
+    try:
+        # pyOCD adds the core number to a single port; the requested one is kept.
+        assert server.port == port and server.alive()
+        assert server._server.core == selected and server._server.target is cores[selected]
+        assert session.options.get("stdio_mode") == "off"
+        assert StdioHandler(session).info == "off"
+    finally:
+        server.stop()
+    assert not server.alive()
+    # pyOCD catches HardFault for the debugger; afterwards the target has its own setting again.
+    assert cores[selected].set_vector_catch.call_args_list == [call(Target.VectorCatch.HARD_FAULT), call(0)]
 
-    session = SimpleNamespace(options=OptionsManager())
-    session.options.add_front({"serve_local_only": True})
-    monkeypatch.setattr(gdbserver, "GDBServer", lambda _: SimpleNamespace(port=3333, start=lambda: None))
-    PyOcdGdbServer(session, 3333, True)
-    assert session.options.get("stdio_mode") == "off"
-    assert StdioHandler(session).info == "off"
+
+def test_pyocd_gdb_stop_ends_attached_clients_before_the_tool_has_the_target(monkeypatch, tmp_path):
+    """A client thread waiting for its next packet stayed until one came, then resumed the target."""
+    from pyocd.core.target import Target
+
+    server, cores = builtin_nrf54l15_server(monkeypatch, tmp_path)
+    cores[0].get_state.return_value = Target.State.HALTED
+    with socket.create_connection(("127.0.0.1", server.port), timeout=5) as client:
+        deadline = time.monotonic() + 5
+        while not server.clients() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        threads = list(server._server.client_sessions)
+        assert len(threads) == 1
+        server.stop()
+        assert not server.alive() and not threads[0].is_alive()
+        cores[0].resume.assert_called_once()  # pyOCD's own resume as its last client leaves.
+        try:
+            assert client.recv(16) == b""  # GDB is told at once.
+        except (ConnectionResetError, ConnectionAbortedError):
+            pass
 
 
-def test_pyocd_stop_timeout_keeps_target_owned_until_thread_exits(session):
+def test_pyocd_gdb_stop_also_ends_a_client_connecting_meanwhile(monkeypatch, tmp_path):
+    server, cores = builtin_nrf54l15_server(monkeypatch, tmp_path)
+    # pyOCD lists a new client, halts the core and only then starts the client's thread.
+    cores[0].halt.side_effect = lambda: server._server.shutdown_event.wait(5)
+    with socket.create_connection(("127.0.0.1", server.port), timeout=5):
+        deadline = time.monotonic() + 5
+        while not server._server.client_sessions and time.monotonic() < deadline:
+            time.sleep(0.02)
+        threads = list(server._server.client_sessions)
+        assert len(threads) == 1 and threads[0].ident is None
+        server.stop()
+        assert threads[0].ident is not None  # Started after the stop began, and ended by it.
+        assert not server.alive() and not threads[0].is_alive()
+
+
+def test_pyocd_stop_timeout_keeps_target_owned_until_thread_exits(session, monkeypatch):
+    import threading
     from types import SimpleNamespace
+    from unittest.mock import Mock
 
+    from daplink_tools.debug import pyocd_server
     from daplink_tools.debug.pyocd_server import PyOcdGdbServer
 
+    monkeypatch.setattr(pyocd_server, "STOP_WAIT", 0.2)
     session.connect()
     thread = SimpleNamespace(
         shutdown_event=SimpleNamespace(set=lambda: None, is_set=lambda: True),
         is_alive=lambda: True,
-        join=lambda timeout: None,
+        client_sessions_lock=threading.Lock(),
+        client_sessions=[],
         session=SimpleNamespace(options=None),
         event_handler=None,
         _option_did_change=None,
     )
     adapter = object.__new__(PyOcdGdbServer)
-    adapter._server = thread
+    adapter._server, adapter._leaving = thread, []
+    adapter._core, adapter._vector_catch = Mock(), 0
     session.service.gdb.server = adapter
     with pytest.raises(ToolError) as caught:
         session("gdb_stop")
@@ -172,9 +249,11 @@ def test_pyocd_stop_timeout_keeps_target_owned_until_thread_exits(session):
     with pytest.raises(ToolError) as blocked:
         session("control", {"action": "reset"})
     assert blocked.value.code == "TARGET_OWNED_BY_GDB"
+    adapter._core.set_vector_catch.assert_not_called()  # Not while the thread can still use the target.
     thread.is_alive = lambda: False
     session.until(lambda: not session.service.gdb.running)
     assert session("gdb_status")["owner"] == "tool"
+    adapter._core.set_vector_catch.assert_called_once_with(0)
 
 
 def test_gdb_handoff_invalidates_old_write_plans(session):

@@ -1,6 +1,6 @@
 # 调试服务接口约定
 
-状态：F6 接口 v1（2026-12-22）：批次 A–D 完成，在模拟模式下验证（模拟 GDB 服务、模拟 OpenOCD 进程）；实机验证见[实机待验证](#实机待验证)。字段含义有变化时，先改本文和样例。功能范围和完成标准见 [开发计划](development-plan.md) 的 F6 行。
+状态：F6 接口 v1（2026-12-22）：批次 A–D 完成，在模拟模式下验证（模拟 GDB 服务、模拟 OpenOCD 进程）；pyOCD 的 GDB 服务已实机验证（见[实机验证](#实机验证)），其余见[实机待验证](#实机待验证)。字段含义有变化时，先改本文和样例。功能范围和完成标准见 [开发计划](development-plan.md) 的 F6 行。
 
 样例：[examples/debug-api.json](../examples/debug-api.json)。worker 的 JSON 行协议仍是 `protocol=1`，本期新增命令、事件、一种后端（`openocd`）和探针描述中的两个字段。
 
@@ -75,10 +75,12 @@ worker 记录目标的当前所有者 `owner`：
 
 ### pyOCD 后端
 
-- 使用 pyOCD 自带的 `GDBServer`，在 worker 已打开的会话上创建，不打开第二个会话。会话选项：`gdbserver_port`、`serve_local_only`（来自 `local_only`）、`persist=True`（客户端断开后继续监听）、`enable_semihosting=False`；RTOS 感知用 pyOCD 默认。
+- 使用 pyOCD 自带的 `GDBServer`，在 worker 已打开的会话上创建，不打开第二个会话。服务目标当前选中的 CPU 核（pyOCD 的 `primary_core`，单核目标为 0 号核），与 pyOCD 自己的 gdbserver 命令一样传入核号；不传时 pyOCD 把整个 SoC 当作核，nRF54L15 上一启动就失败（`'NRF54L15' object has no attribute 'ap'`）。核号不为 0 时 pyOCD 会把单个端口号加上核号，因此端口按核号以元组传入，监听的仍是请求的端口。会话选项：`gdbserver_port`、`serve_local_only`（来自 `local_only`）、`persist=True`（客户端断开后继续监听）、`enable_semihosting=False`；RTOS 感知用 pyOCD 默认。
 - 启动前对当前会话执行与烧录相同的页缓冲兼容处理（`_prepare_flash`），GDB 的 `load` 也使用修正后的缓冲区。
 - 显式设置 `stdio_mode="off"`，避免在 GDB 端口之外再启动默认的 Telnet 标准输入输出服务。
 - pyOCD 在客户端连接时暂停目标，最后一个客户端断开后若目标暂停则恢复运行。这是 pyOCD 的行为，本工具不改变。
+- `gdb_stop` 先关闭各客户端连接，等客户端线程和服务线程都退出后，才把目标交回工具。pyOCD 0.45 自己只等每个客户端线程 1 秒，而等待下一个包的客户端线程只有收到包才会退出，退出时还会恢复目标；不先关闭，这次目标访问可能发生在工具接管之后。因此有客户端时停止，GDB 立即看到连接断开，`target_state` 通常为运行或睡眠。客户端仍在执行耗时命令（如 `load`）时，按上面的 `GDB_STOP_TIMEOUT` 处理。
+- 向量捕获：启动时记下目标原来的设置；服务期间按 pyOCD 默认在 HardFault 时暂停（`vector_catch=h`），便于调试；停止后恢复原值。工具断开时不复位、不恢复运行（`resume_on_disconnect=False`），pyOCD 这时也不清除 DEMCR；不恢复的话，用过一次 GDB 服务后，即使断开连接，目标以后发生 HardFault 也会停住，而不是执行固件自己的故障处理。
 - worker 每 200 ms 检查一次服务的客户端列表，有变化时发送 `gdb_state`；服务线程意外结束时发送 `error`，`owner` 回到 `tool`。
 
 ### OpenOCD 后端
@@ -257,9 +259,21 @@ worker（模拟，不需要硬件）：
 | C 接通 | 模拟模式端到端：GDB 客户端连接与断开、所有权切换；OpenOCD 模拟进程的连接、读内存、RTT、GDB、断开与回收 | 完成（2026-12-22） |
 | D 验证 | 完整回归；更新 README、architecture、ui-design、development-plan、probe-api；截图；记录实机待验证项 | 完成（2026-12-22，实机部分见下） |
 
+## 实机验证
+
+2026-12-24，CMSIS-DAP（LCKFB）+ nRF54L15，pyOCD 0.45.1，经真实 worker 以 `attach` 连接，不复位、不写入：
+
+- 启动服务（端口 0 自动选择）；arm-none-eabi-gdb 14.3 连接、读寄存器和内存、单步、断开，断开后目标恢复运行（睡眠）。
+- 原始 RSP 客户端：硬件断点命中，`continue` 与中断；`gdb_state` 依次为 `listening`、`attached`（带对端地址）、`listening`。
+- 有客户端时停止服务：客户端连接立即关闭，目标恢复运行，`owner` 回到 `tool`；随后读内存、开始和停止 RTT 采集正常，同一端口可立即再次启动。
+- 停止服务后、断开重连后，DEMCR 的 HardFault 向量捕获都回到启动前的值（关闭）。
+- 打包后的 `DAPLinkTools.exe` 自带的 worker 同样通过上述 GDB 连接流程。
+- 测试中曾有一次 GDB 连上时 CPU 停在 HardFault 入口（被向量捕获暂停）：前一个客户端断开、目标恢复约 1 秒后发生，之后固件自行恢复为睡眠。多次暂停正在运行无线协议的固件可能触发它自己的故障处理；与 GDB 服务无关的固件行为未作进一步分析。
+- 修复前：启动即失败（`'NRF54L15' object has no attribute 'ap'`）；有客户端时停止，目标停在暂停，客户端线程要等 GDB 再发包或断开才退出并恢复目标；停止后乃至断开重连后，HardFault 向量捕获仍然开启。见 [pyOCD 后端](#pyocd-后端)。
+
 ## 实机待验证
 
-- pyOCD GDB 服务 + DAPLink + nRF54L15：arm-none-eabi-gdb 14.3 和 VS Code Cortex-Debug（external）连接、断点、单步、`load`（页缓冲修正生效）、`monitor reset halt`；客户端断开后目标恢复运行；停止服务时有客户端连接；停止后再开始 RTT 采集。
+- pyOCD GDB 服务：VS Code Cortex-Debug（external）连接；`load`（页缓冲修正生效）和 `monitor reset halt`（会改写固件、复位目标，验证时未执行）。
 - OpenOCD 0.12.0（本机为 sysprogs 构建）+ DAPLink：`adapter serial` 能否选中指定探针、`attach` 是否不暂停目标、初始化后有哪些内存和寄存器命令（`read_memory`、`get_reg`）、寄存器名称、GDB 连接与断开的输出文字、重启进程开关 GDB 端口的用时与对目标的影响。
 - OpenOCD 持有探针时 pyOCD 的枚举（Windows 上 CMSIS-DAP v2 的独占）和 `held_by` 的显示；从 OpenOCD 切回 pyOCD 时探针能否立即打开。
 - 结束 worker（任务管理器）后 OpenOCD 进程是否随之结束、探针能否再次打开。
