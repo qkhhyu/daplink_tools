@@ -32,6 +32,7 @@
 | `core/errors.py` | `ToolError`（可带错误码和 details）与 `Cancelled` |
 | `core/probes.py` | 无 Qt、无 USB 的探针身份：类型与后端常量、发现描述和驱动状态、精确匹配与错误码、旧配置规范化 |
 | `core/images.py` | HEX / BIN / ELF 解析、不可变镜像、SHA256、地址重叠检查；多镜像集合与镜像间重叠（`IMAGE_OVERLAP`） |
+| `core/partitions.py` | 无 Qt 的分区表：在镜像目录及往上三层找 nRF Connect SDK 的 `partitions.yml`（连同 `partitions_<域>.yml`），取 CPU 地址空间内的叶子分区，按名称归入引导程序、应用、安全固件、升级槽、数据存储、其他；镜像里的 MCUboot 镜像不在表中的一个槽内时，判定这个表属于别的固件。没有可用的表时，按 MCUboot 镜像头（校验其后的 TLV 区）推断应用和它前面的引导程序；只用于烧录页预览，不影响烧录 |
 | `core/hexfile.py` | 逐行 Intel HEX 解析（检查每行校验和）与备份格式的 HEX 写出，不为每个字节建字典项 |
 | `core/backup.py` | 备份格式 v1（数据为 HEX，或每段一个 BIN）：范围规划、写出与自检、目录列表、完整性检查（`BACKUP_INVALID` / `BACKUP_MODIFIED`） |
 | `core/compare.py` | 文件、备份、芯片快照三种来源；分块比对、差异区合并与分页、对照窗口、文本报告 |

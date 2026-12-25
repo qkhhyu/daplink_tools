@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QIcon
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -42,6 +43,7 @@ from PySide6.QtWidgets import (
 from daplink_tools.backends.openocd_process import bundled
 from daplink_tools.core.images import MAX_IMAGES, overlap_message
 from daplink_tools.core.models import ConnectionConfig, ToolError, address_range, hex_bytes, number
+from daplink_tools.core.partitions import PARTITION_FILE, ROLE_NAMES, SEARCH_DEPTH
 from daplink_tools.core.probes import BACKENDS, DEFAULT_PROBE_TYPE, type_name
 from daplink_tools.core.recovery import RECOVER_CONFIRMATION
 
@@ -64,6 +66,7 @@ from .widgets import (
     Banner,
     Dot,
     ElidedLabel,
+    EmptyState,
     FileDropEdit,
     HexTableModel,
     LinkPill,
@@ -83,12 +86,18 @@ from .widgets import (
     line_edit,
     mono_font,
     native_path,
+    partition_color,
     range_text,
     set_prop,
+    split_by_partitions,
+    swatch,
+    union_size,
 )
 
 FIRMWARE_SUFFIXES = (".hex", ".bin", ".elf", ".axf", ".out")
 FIRMWARE_FILTER = "固件文件 (*.hex *.bin *.elf *.axf *.out);;所有文件 (*)"
+INFERRED_PARTITIONS = "引导程序和应用按镜像里的 MCUboot 镜像头推断。"
+ADD_PARTITIONS = f"把构建目录里的 {PARTITION_FILE} 和固件放在一起，可以显示完整的分区，包括升级槽和存储区。"
 
 FREQUENCIES = [
     ("100 kHz", 100_000),
@@ -288,13 +297,21 @@ class Page(QWidget):
         self.header = QHBoxLayout(self.header_bar)
         self.header.setContentsMargins(0, 0, 0, 0)
         self.header.setSpacing(12)
+        heading = QHBoxLayout()  # The first item of the header row, which pages extend by index.
+        heading.setSpacing(12)
+        self.badge = QLabel()
+        self.badge.setObjectName("pageBadge")
+        self.badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.badge.hide()
+        heading.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignVCenter)
         titles = QVBoxLayout()
         titles.setSpacing(2)
         self.title = label(title, "heading")
         self.subtitle = label(subtitle, "muted", wrap=True)
         titles.addWidget(self.title)
         titles.addWidget(self.subtitle)
-        self.header.addLayout(titles, 1)
+        heading.addLayout(titles, 1)
+        self.header.addLayout(heading, 1)
         self.header_actions = QHBoxLayout()
         self.header_actions.setSpacing(8)
         self.header.addLayout(self.header_actions)
@@ -303,6 +320,15 @@ class Page(QWidget):
         self.body.addWidget(self.banner)
         self.scroll.setWidget(host)
         outer.addWidget(self.scroll, 1)
+
+    def set_badge(self, glyph: str, section: str) -> None:
+        """The page's icon by its title, in the page's hue (theme.SECTIONS); smaller beside a one-line
+        title."""
+        compact = self.subtitle.isHidden()
+        self.badge.setFixedSize(*((30, 30) if compact else (40, 40)))
+        self.badge.setProperty("section", section)
+        icons.bind(self.badge, glyph, f"section:{section}", size=16 if compact else 20)
+        self.badge.show()
 
     def show_banner(self, level: str, title: str, body: str = "", action=None) -> None:
         self.banner.show_message(level, title, body, action)
@@ -384,11 +410,19 @@ class ConnectionBar(QFrame):
         layout.addWidget(self.backend_pill)
         layout.addWidget(self.settings_button)
         layout.addStretch(0)
+        self.state_box = QFrame()  # A soft pill in the state's colour.
+        self.state_box.setObjectName("connState")
+        self.state_box.setProperty("level", "neutral")
+        self.state_box.setFixedHeight(28)
+        state = QHBoxLayout(self.state_box)
+        state.setContentsMargins(10, 0, 12, 0)
+        state.setSpacing(8)
         self.dot = Dot()
         self.state = ElidedLabel("未连接", "secondary", Qt.TextElideMode.ElideRight)
         self.state.setMaximumWidth(240)
-        layout.addWidget(self.dot)
-        layout.addWidget(self.state)
+        state.addWidget(self.dot)
+        state.addWidget(self.state)
+        layout.addWidget(self.state_box)
         layout.addSpacing(6)
         self.connect_button = button("连接", self._toggle_connection, icon_name="plug")
         self.connect_button.setMinimumWidth(84)
@@ -839,6 +873,7 @@ class ConnectionBar(QFrame):
 
     def set_state(self, level: str, text: str, connected: bool, tooltip: str = "") -> None:
         self.dot.set_level(level)
+        set_prop(self.state_box, "level", level)
         self.state.setText(text)
         self.state.setToolTip(tooltip)
         self._connected = connected
@@ -928,10 +963,10 @@ class ProgramPage(Page):
         zone.setContentsMargins(24, 36, 24, 36)
         zone.setSpacing(10)
         badge = QLabel()
-        badge.setObjectName("fileBadge")
+        badge.setObjectName("dropBadge")
         badge.setFixedSize(56, 56)
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        icons.bind(badge, "upload", "accent", size=26)
+        icons.bind(badge, "upload", "accent_text", size=26)
         zone.addWidget(badge, 0, Qt.AlignmentFlag.AlignHCenter)
         title = label("把固件文件拖到这里", "heading")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1092,6 +1127,10 @@ class ProgramPage(Page):
         self.segments = flat_table(["起始地址", "结束地址", "大小", "区域", "镜像"])
         self.segments.setColumnHidden(4, True)
         ready_layout.addWidget(self.segments)
+        # With the build's partitions.yml: every partition on the map, and how much the image writes there.
+        self.partition_table = flat_table(["分区", "起始地址", "结束地址", "大小", "写入", "镜像"])
+        self.partition_table.hide()
+        ready_layout.addWidget(self.partition_table)
         self.detail.addWidget(ready)
         layout.addWidget(self.detail)
         return frame
@@ -1302,6 +1341,7 @@ class ProgramPage(Page):
         several = len(self._images) > 1
         self.heads.setCurrentIndex(1 if several else 0)
         self.segments.setColumnHidden(4, not several)
+        self.partition_table.setColumnHidden(5, not several)
         if several:
             self.images_title.setText(f"{len(self._images)} 个镜像")
             self._fill_image_rows()
@@ -1458,8 +1498,26 @@ class ProgramPage(Page):
         images = self._summary.get("images") or []
         names = [image["name"] for image in images] if len(images) > 1 else []
         overlaps = self._summary.get("overlaps") or []
-        self.memory_map.set_layout(segments, self._regions, names, overlaps)
+        self.memory_map.set_layout(
+            segments, self._regions, names, overlaps, self._summary.get("partitions") or []
+        )
         note, role = ("", "muted") if self._regions else ("连接过目标后，按芯片内存布局显示", "muted")
+        source = self._summary.get("partition_file")
+        error, mismatch = self._summary.get("partition_error"), self._summary.get("partition_mismatch")
+        inferred = bool(self._summary.get("partitions_inferred"))
+        heads, tips = [], []
+        if source:
+            heads, tips = ["分区取自 " + Path(source).name], [native_path(source)]
+        elif error or mismatch:
+            heads, tips = ["分区表无法解析" if error else "分区表与固件不符"], [error or mismatch]
+        elif inferred:
+            tips = [f"固件所在目录及往上 {SEARCH_DEPTH} 层没有 {PARTITION_FILE}。"]
+        if inferred:  # Only without a usable table.
+            heads.append("分区按镜像推断")
+            tips += [INFERRED_PARTITIONS] if error or mismatch else [INFERRED_PARTITIONS, ADD_PARTITIONS]
+        self.map_note.setToolTip("\n".join(tips))
+        if heads:
+            note = "，".join(heads) + (" · " + note if note else "")
         for segment in segments if not overlaps else ():
             region = region_at(self._regions, segment["address"]) if self._regions else {"kind": "flash"}
             if region is None or region["kind"] != "flash":
@@ -1477,6 +1535,14 @@ class ProgramPage(Page):
             self.overlap_note.clear()
         self.map_note.setText(note)
         set_prop(self.map_note, "role", role)
+        partitions = self.memory_map.partitions()
+        self.segments.setVisible(not partitions)
+        self.partition_table.setVisible(bool(partitions))
+        for row in self._image_rows:  # The map then shows partition colours, not the images' dots.
+            row["widgets"][0].setVisible(not partitions)
+        if partitions:
+            self._fill_partitions(segments, partitions, names)
+            return
         rows = []
         for segment in segments:
             region = region_at(self._regions, segment["address"])
@@ -1491,6 +1557,72 @@ class ProgramPage(Page):
                 ]
             )
         fill_table(self.segments, rows, mono={0, 1})
+
+    def _fill_partitions(self, segments: list[dict], partitions: list[dict], names: list[str]) -> None:
+        """One row per partition on the map, and one per range written outside every partition."""
+        written: dict[int, list] = {}
+        outside = []
+        for segment in segments:
+            start, end, owner = (
+                segment["address"],
+                segment["address"] + segment["length"],
+                segment.get("image", 0),
+            )
+            for low, high, partition in split_by_partitions(start, end, partitions):
+                if partition is None:
+                    outside.append((low, high, owner))
+                else:
+                    written.setdefault(id(partition), []).append((low, high, owner))
+        entries = [(p["address"], p["size"], p, written.get(id(p), [])) for p in partitions]
+        entries += [(low, high - low, None, [(low, high, owner)]) for low, high, owner in outside]
+        entries.sort(key=lambda entry: entry[0])
+        table = self.partition_table
+        fill_table(table, [["", "", "", "", "", ""] for _ in entries], max_rows=16)
+        mono, muted = mono_font(12), QBrush(QColor(theme.current().text_muted))
+        ratio = table.devicePixelRatioF()
+        for row, (address, size, partition, pieces) in enumerate(entries):
+            amount = union_size((low, high) for low, high, _ in pieces)  # Overlapping images count once.
+            role = partition["role"] if partition else "other"
+            owners = sorted({owner for *_, owner in pieces})
+            if not amount:
+                filled = "不写入"
+            elif partition is None:
+                filled = human_size(amount)
+            else:  # How full the partition gets, which matters most for the application's.
+                share = amount / size
+                filled = f"{human_size(amount)} · {'<1%' if share < 0.01 else f'{share:.0%}'}"
+            values = [
+                partition["name"] if partition else "分区外",
+                hex_address(address),
+                hex_address(address + size - 1),
+                human_size(size),
+                filled,
+                "、".join(names[owner] for owner in owners if owner < len(names)),
+            ]
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                if column in (1, 2):
+                    item.setFont(mono)
+                if not amount:
+                    item.setForeground(muted)
+                table.setItem(row, column, item)
+            name = table.item(row, 0)
+            name.setIcon(QIcon(swatch(partition_color(role), 10, ratio)))
+            name.setToolTip(
+                (partition.get("note") or ROLE_NAMES[role]) if partition else "镜像在这里的数据不属于任何分区"
+            )
+            if pieces:
+                table.item(row, 4).setToolTip(
+                    "\n".join(
+                        f"{range_text(low, high - low)}  {human_size(high - low)}" for low, high, _ in pieces
+                    )
+                )
+
+    def refresh_colors(self) -> None:
+        """Colours painted outside the stylesheet: the map and the partition swatches."""
+        self.memory_map.update()
+        if self._summary and not self.partition_table.isHidden():
+            self._render_layout()
 
     def set_file_state(self, text: str, level: str) -> None:
         for pill in (self.file_state, self.images_state):
@@ -1539,7 +1671,12 @@ class ProgramPage(Page):
             self.percent.setText(f"{value}%")
 
     def set_elapsed(self, seconds: float) -> None:
-        self.elapsed.setText(f"{seconds:.1f} s")
+        """The time so far and, once the progress allows a guess, about how long is left."""
+        text = f"{seconds:.1f} s"
+        value = self.progress.value() if self.progress.maximum() == 100 else 0
+        if 5 <= value < 100 and seconds >= 2:
+            text += f" · 约剩 {max(1, round(seconds * (100 - value) / value))} s"
+        self.elapsed.setText(text)
 
     def set_hint(self, text: str) -> None:
         self.hint.setText(text)
@@ -1633,7 +1770,16 @@ class MemoryPage(Page):
         for column in range(1, 17):
             self.table.setColumnWidth(column, 30)
         header.setSectionResizeMode(17, QHeaderView.ResizeMode.Stretch)
-        layout.addWidget(self.table, 1)
+        self.empty = EmptyState(
+            "memory",
+            "填好地址和长度后点“读取”，内容按十六进制显示在这里；悬停字节可看地址和 16/32 位值。\n"
+            "再次读取同一段地址时，和上次不同的字节标成红色。",
+            "memory",
+        )
+        self.table_stack = QStackedWidget()
+        self.table_stack.addWidget(self.empty)
+        self.table_stack.addWidget(self.table)
+        layout.addWidget(self.table_stack, 1)
         self._update_region_menu()
         return frame
 
@@ -1775,7 +1921,11 @@ class MemoryPage(Page):
 
     def show_data(self, address: int, raw: bytes, sha256: str) -> None:
         self.model.set_data(address, raw)
+        self.table_stack.setCurrentWidget(self.table)
         text = f"{range_text(address, len(raw))} · {len(raw):,} 字节 · SHA256 {sha256[:16]}…"
+        if self.model.compared:
+            count = self.model.changed_count
+            text += f" · 比上次读取变化 {count:,} 字节（标红）" if count else " · 与上次读取相同"
         if len(raw) > self.model.PREVIEW_BYTES:
             text += f"\n表格只显示前 {human_size(self.model.PREVIEW_BYTES)}；导出 BIN 可得到完整数据。"
         self.summary.setText(text)

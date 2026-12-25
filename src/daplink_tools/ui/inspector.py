@@ -10,8 +10,9 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
-from daplink_tools.core.images import inspect_images, load_image
+from daplink_tools.core.images import load_image, load_images
 from daplink_tools.core.models import ToolError
+from daplink_tools.core.partitions import partitions_for
 
 
 class _Task(QRunnable):
@@ -23,14 +24,23 @@ class _Task(QRunnable):
         try:
             if self.specs is not None:
                 # Several images: overlaps are reported, not refused, so the page can show them.
-                summary = inspect_images(self.specs)
+                image_set = load_images(self.specs, strict=False)
+                summary = {**image_set.summary(), "overlaps": list(image_set.overlaps)}
                 for image in summary["images"]:
                     image["mtime"] = Path(image["path"]).stat().st_mtime
                 summary.update(path=self.specs[0]["path"], mtime=summary["images"][0]["mtime"])
+                data = image_set.segments
             else:
-                summary = load_image(self.path, self.base).summary()
+                image = load_image(self.path, self.base)
+                summary = image.summary()
                 stat = Path(self.path).stat()
                 summary.update(path=self.path, mtime=stat.st_mtime, file_size=stat.st_size)
+                data = image.segments
+            paths = [image["path"] for image in summary["images"]] if self.specs is not None else [self.path]
+            try:
+                summary.update(partitions_for(paths, summary["segments"], data))
+            except Exception:  # The partition table only adds detail to the preview.
+                pass
         except ToolError as exc:
             self.owner.failed.emit(self.token, str(exc))
         except Exception as exc:  # A preview must never take the window down.

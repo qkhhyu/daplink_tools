@@ -28,7 +28,7 @@
 |---|---|
 | Python 3.10 运行环境、PySide6（Qt 6） | 只带界面用到的 Qt 模块和插件；PDF、QML、虚拟键盘、网络与 TLS、软件 OpenGL 和 Qt 自带的翻译不带 |
 | pyOCD 0.45.1 及其目标、SVD 和 Flash 算法 | CMSIS-DAP（HID 和 WinUSB，含 libusb）与 J-Link 的接口代码 |
-| capstone、cmsis-pack-manager、pyelftools、intelhex、pyserial | 诊断页反汇编、CMSIS-Pack、ELF、HEX、串口 |
+| capstone、cmsis-pack-manager、pyelftools、intelhex、pyserial、PyYAML | 诊断页反汇编、CMSIS-Pack、ELF、HEX、串口、读取 `partitions.yml` |
 | OpenOCD 的 `bin\openocd.exe` 和 `share\openocd\scripts` | 供 OpenOCD 后端使用，连接设置中显示“随工具提供”。FTDI 等其它适配器的 DLL 和驱动安装程序不带 |
 
 ## 另一台电脑需要什么

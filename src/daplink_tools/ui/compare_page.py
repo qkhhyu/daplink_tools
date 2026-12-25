@@ -42,9 +42,11 @@ from .pages import (
 from .widgets import (
     AutoStack,
     Banner,
+    EmptyState,
     FileDropEdit,
     Segmented,
     button,
+    byte_color,
     card,
     divider,
     hex_address,
@@ -387,7 +389,7 @@ class DiffHexModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.ForegroundRole:
             if value is None:
                 return QColor(current.border_hover)
-            return QColor(current.danger if different else current.text)
+            return QColor(current.danger) if different else byte_color(value)
         if role == Qt.ItemDataRole.BackgroundRole and different:
             return QColor(current.danger_soft)
         return None
@@ -441,13 +443,14 @@ class ComparePage(Page):
 
     def _build_placeholder(self) -> QWidget:
         frame, layout = card(margins=(20, 22, 20, 22))
-        self.placeholder = label(
-            "两侧各选一份文件、备份或芯片后开始比对。只比较两侧都有数据的地址；"
-            "芯片一侧读取另一侧覆盖的地址。",
-            "muted",
-            wrap=True,
+        empty = EmptyState(
+            "compare",
+            "两侧各选一份文件、备份或芯片后点“开始比对”。\n"
+            "只比较两侧都有数据的地址；芯片一侧读取另一侧覆盖的地址。",
+            "compare",
         )
-        layout.addWidget(self.placeholder)
+        self.placeholder = empty.text
+        layout.addWidget(empty, 1)
         return frame
 
     def _build_busy(self) -> QWidget:

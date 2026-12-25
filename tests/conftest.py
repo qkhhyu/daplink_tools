@@ -1,7 +1,10 @@
+import struct
+
 import pytest
 
 from daplink_tools.backends.demo import DemoBackend
 from daplink_tools.core.models import ConnectionConfig, OperationContext
+from daplink_tools.core.partitions import MCUBOOT_MAGIC
 from daplink_tools.core.service import OperationService
 
 
@@ -35,6 +38,21 @@ def snapshot_dir(tmp_path, monkeypatch):
     folder = tmp_path / "snapshots"
     monkeypatch.setattr("daplink_tools.ui.diagnostics_page.default_snapshot_dir", lambda: folder)
     return folder
+
+
+def _signed_image(code: bytes, version=(1, 2, 3, 4), header_size=0x200, protected: bytes = b"") -> bytes:
+    protected_area = struct.pack("<HH", 0x6908, 4 + len(protected)) + protected if protected else b""
+    header = struct.pack("<IIHHII", MCUBOOT_MAGIC, 0, header_size, len(protected_area), len(code), 0)
+    header += struct.pack("<BBHI", *version)
+    tlvs = struct.pack("<HH", 0x10, 32) + bytes(32)  # The SHA-256 of the image.
+    unprotected = struct.pack("<HH", 0x6907, 4 + len(tlvs)) + tlvs
+    return header.ljust(header_size, b"\0") + code + protected_area + unprotected
+
+
+@pytest.fixture
+def signed_image():
+    """Builds an image as imgtool signs it for MCUboot: header, code, protected TLVs, TLV area."""
+    return _signed_image
 
 
 @pytest.fixture

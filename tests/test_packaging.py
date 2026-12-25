@@ -10,6 +10,8 @@ import sys
 from fnmatch import fnmatch
 from pathlib import Path
 
+from PySide6.QtGui import QColor
+
 from daplink_tools import app, selfcheck
 from daplink_tools.backends import openocd_process
 from daplink_tools.backends.openocd_process import bundled, bundled_candidates, find_executable
@@ -86,7 +88,14 @@ def test_the_openocd_that_comes_with_the_tool_is_found_first(tmp_path, monkeypat
 
 def test_the_program_icon_is_the_navigation_mark_at_every_size(qapp, tmp_path):
     assert sorted(size.width() for size in icons.app_icon().availableSizes()) == list(icons.APP_SIZES)
-    assert icons.app_pixmap(32).toImage().pixelColor(16, 2).name() == theme.LIGHT.accent
+    image = icons.app_pixmap(32).toImage()  # The brand gradient, top left to bottom right.
+    top, bottom = image.pixelColor(16, 2), image.pixelColor(16, 29)
+    start, end = (QColor(color) for color in theme.BRAND)
+
+    def distance(a, b) -> int:
+        return sum(abs(x - y) for x, y in zip(a.getRgb()[:3], b.getRgb()[:3]))
+
+    assert distance(top, start) < distance(top, end) and distance(bottom, end) < distance(bottom, start)
     build = build_script()
     build.write_icon(tmp_path / "app.ico")
     data = (tmp_path / "app.ico").read_bytes()

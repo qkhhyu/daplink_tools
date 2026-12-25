@@ -115,6 +115,7 @@ NAVIGATION = (
     ("变量", "chart"),
     ("诊断", "pulse"),
 )
+SECTIONS = {"rtt": "terminal"}  # A page's hue (theme.SECTIONS) when its key is not the page's own.
 MAX_READ_RANGES = 256
 THEME_MODES = (("system", "跟随系统", "monitor"), ("light", "浅色", "sun"), ("dark", "深色", "moon"))
 MAX_RECENT = 8
@@ -347,7 +348,8 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.demo = demo
         simulated = f"模拟模式 · {demo_scenario}" if demo_scenario else "模拟模式"
-        self.setWindowTitle(f"DAPLink Tools {__version__}" + (f" · {simulated}" if demo else ""))
+        self._title = f"DAPLink Tools {__version__}" + (f" · {simulated}" if demo else "")
+        self.setWindowTitle(self._title)
         self.setMinimumSize(960, 640)
         self.resize(1180, 780)
         self.setAcceptDrops(True)
@@ -484,18 +486,22 @@ class MainWindow(QMainWindow):
         self.terminal_slot.addWidget(self.serial_slot)
         self.variables = WatchPage()
         self.diagnostics = DiagnosticsPage()
-        for page in (
-            self.program,
-            self.memory,
-            self.erase,
-            self.backup,
-            self.compare,
-            self.device,
-            self.terminal_slot,
-            self.variables,
-            self.diagnostics,
+        for index, page in enumerate(
+            (
+                self.program,
+                self.memory,
+                self.erase,
+                self.backup,
+                self.compare,
+                self.device,
+                self.terminal_slot,
+                self.variables,
+                self.diagnostics,
+            )
         ):
             self.pages.addWidget(page)
+            if page is not self.terminal_slot:  # The terminals keep their compact header row.
+                page.set_badge(NAVIGATION[index][1], SECTIONS.get(PAGES[index], PAGES[index]))
         self.console_panel = self._build_console()
         self.splitter = QSplitter(Qt.Orientation.Vertical)
         self.splitter.setChildrenCollapsible(False)
@@ -544,7 +550,9 @@ class MainWindow(QMainWindow):
             item.setIconSize(QSize(20, 20))
             item.setFixedSize(60, 52)
             item.setToolTip(f"{text}（Ctrl+{index + 1}）")
-            icons.bind(item, glyph, "rail_text", checked_role="rail_active_text", size=20)
+            section = SECTIONS.get(PAGES[index], PAGES[index])
+            item.setProperty("section", section)
+            icons.bind(item, glyph, "rail_text", checked_role=f"section:{section}:rail", size=20)
             self.nav.addButton(item, index)
             layout.addWidget(item, 0, Qt.AlignmentFlag.AlignHCenter)
         self.nav.button(0).setChecked(True)
@@ -827,7 +835,7 @@ class MainWindow(QMainWindow):
             theme.apply(QApplication.instance(), theme.resolve(self._theme_mode, dark))
             icons.refresh()
             if hasattr(self, "program"):
-                self.program.memory_map.update()
+                self.program.refresh_colors()
                 self.memory.table.viewport().update()
                 self.backup.refresh_colors()
                 self.compare.refresh_colors()
@@ -2795,6 +2803,11 @@ class MainWindow(QMainWindow):
     def _set_images(self, entries: list[dict]) -> None:
         self._inspect_timer.stop()
         self.program.set_images(entries)
+        # The taskbar then tells which firmware each window holds.
+        name = Path(entries[0]["path"]).name if entries else ""
+        if len(entries) > 1:
+            name += f" 等 {len(entries)} 个镜像"
+        self.setWindowTitle(f"{name} — {self._title}" if name else self._title)
         self.rtt.set_program_file(entries[0]["path"] if entries else "")
         self.variables.set_program_file(entries[0]["path"] if entries else "")
         self.diagnostics.set_program_file(entries[0]["path"] if entries else "")

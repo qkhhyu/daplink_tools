@@ -1558,7 +1558,8 @@ class WatchPage(Page):
         text = "继续" if resuming else "暂停"
         if self.pause_button.text() != text:
             self.pause_button.setText(text)
-            icons.rebind(self.pause_button, "play" if resuming else "pause")
+            glyph = "play" if resuming else "pause"
+            icons.rebind(self.pause_button, glyph, icons.CONTROL_ROLES[glyph])
         self.pause_button.setToolTip(
             "重新开始读取；不会让目标 CPU 运行" if resuming else "暂停读取，目标 CPU 照常运行；数值和曲线保留"
         )

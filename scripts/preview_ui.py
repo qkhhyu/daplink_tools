@@ -81,6 +81,23 @@ def main() -> int:
         for offset in range(0, size, 4):
             image.puts(start + offset, (start + offset).to_bytes(4, "little"))
     image.write_hex_file(str(firmware))
+    # Beside it, the partition table of an nRF Connect SDK build, so the map shows partitions.
+    partitions = {
+        "mcuboot": (0x0, 0xC000),
+        "mcuboot_pad": (0xC000, 0x800),
+        "app": (0xC800, 0x77800),
+        "mcuboot_secondary": (0x84000, 0x78000),
+        "littlefs_storage": (0xFC000, 0x74000),
+        "settings_storage": (0x170000, 0xD000),
+    }
+    (output / "partitions.yml").write_text(
+        "".join(
+            f"{name}:\n  address: 0x{start:x}\n  end_address: 0x{start + size:x}\n"
+            f"  region: flash_primary\n  size: 0x{size:x}\n"
+            for name, (start, size) in partitions.items()
+        ),
+        encoding="utf-8",
+    )
     others = [output / "bootloader.hex", output / "app_update.bin"]
     for path in others:
         path.write_bytes(bytes(range(256)) * 16)

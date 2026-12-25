@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from intelhex import IntelHex
 from PySide6.QtCore import QMimeData, QPoint, QStandardPaths, Qt, QUrl
-from PySide6.QtGui import QDragEnterEvent, QDropEvent
+from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import QFileDialog, QVBoxLayout, QWidget
 
 from daplink_tools.core.models import ToolError
@@ -14,7 +14,7 @@ from daplink_tools.settings import load_profile, save_profile
 from daplink_tools.ui import theme
 from daplink_tools.ui.main_window import PAGES, MainWindow
 from daplink_tools.ui.pages import PlanDialog
-from daplink_tools.ui.widgets import AutoStack, label
+from daplink_tools.ui.widgets import AutoStack, HexTableModel, human_size, label, union_size
 
 
 def idle(window) -> bool:
@@ -131,6 +131,145 @@ def test_choosing_a_file_previews_it_without_touching_the_target(qtbot, window, 
     assert window.program.segments.rowCount() == 2
     assert "→ connect" not in log(window) and "→ prepare" not in log(window)
     assert not window.connected
+    assert window.windowTitle().startswith("two.hex — DAPLink Tools")  # The taskbar names the firmware.
+
+
+def test_the_hex_view_fades_filler_and_marks_what_changed_since_the_last_read(qapp):
+    model = HexTableModel()
+    first = bytes([0x00, 0xFF, 0x41, 0x10] * 4)
+    model.set_data(0x20000000, first)
+    assert not model.compared
+    second = bytearray(first)
+    second[2] = 0x42
+    model.set_data(0x20000000, bytes(second))
+    assert model.compared and model.changed_count == 1 and model.changed(2) and not model.changed(3)
+    current = theme.current()
+
+    def color(column: int) -> str:
+        return model.data(model.index(0, column), Qt.ItemDataRole.ForegroundRole).name()
+
+    # Zeros fade, erased Flash fades more, a changed byte is red; data keeps the text colour.
+    assert [color(1), color(2), color(3), color(4)] == [
+        QColor(current.text_muted).name(),
+        QColor(current.border_hover).name(),
+        QColor(current.danger).name(),
+        QColor(current.text).name(),
+    ]
+    tip = model.data(model.index(0, 3), Qt.ItemDataRole.ToolTipRole)
+    assert tip.splitlines() == [
+        "0x20000002",
+        "u8   0x42 · 66 · 'B'",
+        "u16  0x1042 · 4162",
+        "u32  0xFF001042 · 4278194242",
+        "上次读取为 0x41",
+    ]
+    model.set_data(0x20000002, bytes(second[2:6]))  # Part of the same addresses, unchanged.
+    assert model.compared and model.changed_count == 0
+    model.set_data(0x30000000, b"\x01")  # Elsewhere: nothing to compare with.
+    assert not model.compared
+
+
+def test_memory_reads_say_whether_the_data_changed_since_the_last_one(qtbot, window):
+    memory = window.memory
+    assert memory.table_stack.currentWidget() is memory.empty
+    window._navigate(1)
+    memory.length.setText("16")
+    click(qtbot, memory.read_button)
+    qtbot.waitUntil(lambda: idle(window) and memory.summary.text().startswith("0x00000000"), timeout=10000)
+    assert memory.table_stack.currentWidget() is memory.table and "上次" not in memory.summary.text()
+    click(qtbot, memory.read_button)
+    qtbot.waitUntil(lambda: idle(window) and "上次读取" in memory.summary.text(), timeout=10000)
+    assert memory.summary.text().endswith("与上次读取相同")
+
+
+def test_flashing_progress_estimates_the_time_left_and_lists_open_below(qtbot, window):
+    program = window.program
+    program.set_progress("准备中…", None)
+    program.set_elapsed(3.0)
+    assert program.elapsed.text() == "3.0 s"
+    program.set_progress("写入", 40)
+    program.set_elapsed(8.0)
+    assert program.elapsed.text() == "8.0 s · 约剩 12 s"
+    combo = window.connection.target
+    combo.showPopup()
+    popup = combo.view().window()
+    qtbot.waitUntil(popup.isVisible)
+    assert popup.geometry().top() >= combo.mapToGlobal(combo.rect().bottomLeft()).y()  # Like Windows.
+    combo.hidePopup()
+
+
+def test_the_build_partitions_colour_the_map_and_fill_the_table(qtbot, qapp, window, tmp_path):
+    build = tmp_path / "build"
+    build.mkdir()
+    (build / "partitions.yml").write_text(
+        "mcuboot:\n  address: 0x0\n  region: flash_primary\n  size: 0x4000\n"
+        "app:\n  address: 0x4000\n  region: flash_primary\n  size: 0x8000\n"
+        "settings_storage:\n  address: 0xC000\n  region: flash_primary\n  size: 0x2000\n",
+        encoding="utf-8",
+    )
+    path = hex_file(
+        build / "merged.hex", [(0x0, b"\x01" * 0x100), (0x3F00, b"\x02" * 0x200), (0x20000, b"\x03" * 4)]
+    )
+    choose(qtbot, window, path)
+    program = window.program
+    assert program.segments.isHidden() and not program.partition_table.isHidden()
+    assert "partitions.yml" in program.map_note.text()
+    assert [p["name"] for p in program.memory_map.partitions()] == ["mcuboot", "app", "settings_storage"]
+    table = program.partition_table
+
+    def rows() -> list[list[str]]:
+        return [[table.item(row, column).text() for column in range(5)] for row in range(table.rowCount())]
+
+    # A segment across a partition boundary counts in both; the last one lies in no partition.
+    assert rows() == [
+        ["mcuboot", "0x00000000", "0x00003FFF", "16.0 KiB", "512 B · 3%"],
+        ["app", "0x00004000", "0x0000BFFF", "32.0 KiB", "256 B · <1%"],
+        ["settings_storage", "0x0000C000", "0x0000DFFF", "8.0 KiB", "不写入"],
+        ["分区外", "0x00020000", "0x00020003", "4 B", "4 B"],
+    ]
+    assert union_size([(0, 10), (5, 20), (30, 31)]) == 21  # Two images over the same bytes count once.
+    window._set_theme("dark")  # The swatches are painted again in the dark steps.
+    assert rows()[0][0] == "mcuboot" and not table.item(0, 0).icon().isNull()
+    (build / "partitions.yml").unlink()
+    choose(qtbot, window, hex_file(build / "other.hex", [(0x0, b"\x01" * 16)]))
+    assert not program.segments.isHidden() and program.partition_table.isHidden()
+    assert program.memory_map.partitions() == []
+
+
+def test_a_hex_away_from_its_build_is_coloured_by_its_mcuboot_image(qtbot, window, tmp_path, signed_image):
+    app = signed_image(b"\x5a" * 0x300, version=(0, 0, 6, 0))
+    choose(qtbot, window, hex_file(tmp_path / "merged.hex", [(0x0, b"\x01" * 0x200), (0xC000, app)]))
+    program, table = window.program, window.program.partition_table
+    assert "分区按镜像推断" in program.map_note.text() and "partitions.yml" in program.map_note.toolTip()
+    assert [p["role"] for p in program.memory_map.partitions()] == ["boot", "app"]
+    assert program.memory_map.rows()[0]["name"] == "镜像范围"  # No region yet: the image frames itself.
+    assert program.segments.isHidden() and not table.isHidden()
+    assert [[table.item(row, column).text() for column in (0, 4)] for row in range(table.rowCount())] == [
+        ["引导程序", "512 B · 1%"],
+        ["应用镜像", f"{human_size(len(app))} · 100%"],
+    ]
+    assert "0.0.6+0" in table.item(1, 0).toolTip()
+    # A table beside it whose slots do not hold this image belongs to another firmware.
+    (tmp_path / "partitions.yml").write_text(
+        "mcuboot:\n  address: 0x0\n  region: flash_primary\n  size: 0xD000\n"
+        "app:\n  address: 0xD000\n  region: flash_primary\n  size: 0x20000\n",
+        encoding="utf-8",
+    )
+    choose(qtbot, window, hex_file(tmp_path / "again.hex", [(0x0, b"\x01" * 0x200), (0xC000, app)]))
+    assert program.map_note.text().startswith("分区表与固件不符，分区按镜像推断")
+    assert "不是这个固件的分区表" in program.map_note.toolTip()
+    assert [p["name"] for p in program.memory_map.partitions()] == ["引导程序", "应用镜像"]
+
+
+def test_each_page_has_its_hue_in_the_rail_and_by_its_title(qapp, window):
+    for index in range(len(PAGES)):
+        section = window.nav.button(index).property("section")
+        assert section in theme.SECTIONS
+        assert f'QToolButton#navButton[section="{section}"]:checked' in qapp.styleSheet()
+    assert window.program.badge.property("section") == "program" and not window.program.badge.isHidden()
+    assert window.rtt.badge.isHidden() and window.serial.badge.isHidden()  # Their header stays compact.
+    assert theme.color("section:erase:rail") == theme.SECTIONS["erase"][1]
+    assert theme.color("accent") == theme.current().accent
 
 
 def test_out_of_range_bin_address_is_rejected_before_writing(qtbot, window, tmp_path, monkeypatch):

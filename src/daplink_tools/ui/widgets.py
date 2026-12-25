@@ -12,6 +12,7 @@ from PySide6.QtGui import (
     QPainterPath,
     QPalette,
     QPen,
+    QPixmap,
     QTextCharFormat,
     QTextCursor,
 )
@@ -34,6 +35,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from daplink_tools.core.partitions import ROLE_NAMES
 
 from . import icons, theme
 
@@ -111,7 +114,9 @@ def button(
     if not text:
         result.setProperty("iconOnly", True)
     if icon_name:
-        default_role = {"primary": "accent_text", "danger": "danger"}.get(variant or "", "text_secondary")
+        default_role = {"primary": "accent_text", "danger": "danger"}.get(
+            variant or "", icons.CONTROL_ROLES.get(icon_name, "text_secondary")
+        )
         icons.bind(result, icon_name, icon_role or default_role)
     if tooltip:
         result.setToolTip(tooltip)
@@ -190,6 +195,40 @@ def card(title: str = "", subtitle: str = "", margins=(20, 18, 20, 18), spacing:
             header.addWidget(label(subtitle, "muted", wrap=True))
         layout.addLayout(header)
     return frame, layout
+
+
+class EmptyState(QWidget):
+    """What goes where content will appear: an icon on the page's soft hue, and one or two lines."""
+
+    def __init__(self, glyph: str, text: str, section: str = "", parent=None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setSpacing(12)
+        layout.addStretch(1)
+        self.badge = QLabel()
+        self.badge.setObjectName("emptyBadge")
+        self.badge.setFixedSize(48, 48)
+        self.badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        if section:
+            self.badge.setProperty("section", section)
+        icons.bind(self.badge, glyph, f"section:{section}" if section else "text_muted", size=22)
+        layout.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignHCenter)
+        # Full width with centred lines: an alignment in the layout would give a wrapping label the
+        # width of its size hint, and a height that cuts off its last line.
+        self.text = label(text, "muted", wrap=True)
+        self.text.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.text)
+        layout.addStretch(1)
+
+
+def byte_color(value: int) -> QColor:
+    """Hex views fade the bytes that are usually filler, so data stands out: erased Flash (0xFF) most,
+    zeros less."""
+    current = theme.current()
+    if value == 0xFF:
+        return QColor(current.border_hover)
+    return QColor(current.text_muted if value == 0 else current.text)
 
 
 def divider() -> QFrame:
@@ -531,16 +570,124 @@ class FileDropEdit(QLineEdit):
 # Several images on one map: distinct hues that read on both themes; overlaps use the danger colour.
 IMAGE_COLORS = ("#2563EB", "#0D9488", "#9333EA", "#D97706", "#DB2777", "#0891B2", "#65A30D", "#7C3AED")
 
+# Partition roles (core/partitions.py): hues of the validated categorical palette, stepped for each
+# theme's surface. In real layouts the neighbours are boot|app, app|secure, app|slot, slot|storage and
+# app|storage; each pair clears CVD ΔE 11 and normal-vision ΔE 19 (docs/ui-design.md#烧录页).
+PARTITION_COLORS = {
+    "light": {
+        "boot": "#ee7fac",
+        "app": "#257de0",
+        "secure": "#f47230",
+        "slot": "#00b894",
+        "storage": "#f2a600",
+        "other": "#8790a1",
+    },
+    "dark": {
+        "boot": "#e24d8b",
+        "app": "#338ced",
+        "secure": "#e76624",
+        "slot": "#00a888",
+        "storage": "#d28e05",
+        "other": "#7e8797",
+    },
+}
+PARTITION_TINT = {"light": 0.22, "dark": 0.32}  # How much of the hue an unwritten partition keeps.
+
 
 def image_color(index: int) -> str:
     return IMAGE_COLORS[index % len(IMAGE_COLORS)]
 
 
-class MemoryMapBar(QWidget):
-    """Shows where an image lands inside each memory region it touches."""
+def partition_color(role: str) -> str:
+    colors = PARTITION_COLORS["dark" if theme.current().name == "dark" else "light"]
+    return colors.get(role, colors["other"])
 
-    ROW = 46
+
+def partition_tint(role: str) -> QColor:
+    """The role's hue mixed into the card surface: the part of a partition the image leaves alone."""
+    current = theme.current()
+    amount = PARTITION_TINT["dark" if current.name == "dark" else "light"]
+    hue, surface = QColor(partition_color(role)), QColor(current.surface)
+    return QColor(*(round(b + (a - b) * amount) for a, b in zip(hue.getRgb()[:3], surface.getRgb()[:3])))
+
+
+def swatch(color, size: int = 10, ratio: float = 1.0) -> QPixmap:
+    """A small rounded square of ``color``, for legends and table rows."""
+    pixels = max(1, round(size * ratio))
+    result = QPixmap(pixels, pixels)
+    result.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(result)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(color))
+    painter.drawRoundedRect(QRectF(0, 0, pixels, pixels), pixels * 0.3, pixels * 0.3)
+    painter.end()
+    result.setDevicePixelRatio(ratio)
+    return result
+
+
+def partition_areas(partitions: list[dict]) -> list[dict]:
+    """Without the target's memory map: one area per partition region, framing its partitions. Ones
+    with no region (inferred from the image) leave the image to frame itself."""
+    areas: dict = {}
+    for partition in partitions:
+        if not partition["region"]:
+            continue
+        start, end = partition["address"], partition["address"] + partition["size"]
+        area = areas.setdefault(partition["region"], {"start": start, "end": end})
+        area["start"], area["end"] = min(area["start"], start), max(area["end"], end)
+    return [{"name": name, **area} for name, area in areas.items()]
+
+
+def union_size(ranges) -> int:
+    """Bytes covered by ``(start, end)`` ranges, counting overlaps once."""
+    total, reach = 0, None
+    for start, end in sorted(ranges):
+        if reach is None or start > reach:
+            total += end - start
+            reach = end
+        elif end > reach:
+            total += end - reach
+            reach = end
+    return total
+
+
+def split_by_partitions(start: int, end: int, partitions: list[dict]) -> list[tuple]:
+    """``(start, end, partition or None)`` pieces of a range, cut where ``partitions`` (in address
+    order) begin and end."""
+    pieces, cursor = [], start
+    for partition in partitions:
+        low, high = partition["address"], partition["address"] + partition["size"]
+        if high <= cursor or low >= end:
+            continue
+        if low > cursor:
+            pieces.append((cursor, low, None))
+            cursor = low
+        stop = min(end, high)
+        pieces.append((cursor, stop, partition))
+        cursor = stop
+        if cursor >= end:
+            break
+    if cursor < end:
+        pieces.append((cursor, end, None))
+    return pieces
+
+
+class MemoryMapBar(QWidget):
+    """Shows where an image lands inside each memory region it touches.
+
+    With partitions (the build's table, or ones inferred from the image), each partition is drawn in
+    its role's colour: solid where the image writes, pale where it does not, with the partition names
+    under the bar and a legend below. Several images then take the partitions' colours too; the table
+    and the tooltip name the image.
+    """
+
+    TITLE = 20  # The row's title line; the bar starts below it.
     BAR = 12
+    PARTITION_BAR = 18
+    LABELS = 18  # Partition names under the bar.
+    GAP = 14
+    LEGEND = 24
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -548,55 +695,100 @@ class MemoryMapBar(QWidget):
         self._rows: list[dict] = []
         self._names: list[str] = []
         self._overlaps: list[dict] = []
+        self._legend: list[str] = []
+        self._legend_top = 0.0
         self.setFixedHeight(0)
 
     def set_layout(
-        self, segments: list[dict], regions: list[dict], names: list[str] = (), overlaps: list[dict] = ()
+        self,
+        segments: list[dict],
+        regions: list[dict],
+        names: list[str] = (),
+        overlaps: list[dict] = (),
+        partitions: list[dict] = (),
     ) -> None:
         """``names``: the images, when there are several; ``segments[*]["image"]`` picks the colour.
-        ``overlaps``: ranges claimed by two images, drawn in red."""
+        ``overlaps``: ranges claimed by two images, drawn in red. ``partitions``: the build's
+        partition table (core/partitions.py), drawn under the image."""
         self._names = list(names)
         self._overlaps = list(overlaps)
+        partitions = sorted(partitions, key=lambda item: item["address"])
+        areas = [{"name": r["name"], "start": r["start"], "end": r["start"] + r["length"]} for r in regions]
+        if not areas:
+            areas = partition_areas(partitions)
         rows: dict = {}
         for segment in segments:
             start, end = segment["address"], segment["address"] + segment["length"]
-            region = next((r for r in regions if r["start"] <= start < r["start"] + r["length"]), None)
-            if region is None:
+            area = next((a for a in areas if a["start"] <= start < a["end"]), None)
+            if area is None:
                 key = ("image", 0)
                 row = rows.setdefault(
                     key, {"name": "镜像范围", "start": start, "end": end, "spans": [], "exact": False}
                 )
                 row["start"], row["end"] = min(row["start"], start), max(row["end"], end)
             else:
-                key = ("region", region["start"])
+                key = ("region", area["start"])
                 row = rows.setdefault(
                     key,
                     {
-                        "name": region["name"],
-                        "start": region["start"],
-                        "end": region["start"] + region["length"],
+                        "name": area["name"],
+                        "start": area["start"],
+                        "end": area["end"],
                         "spans": [],
                         "exact": True,
                     },
                 )
             row["spans"].append((start, end, segment.get("image", 0)))
-        for row in rows.values():
+        top = 0.0
+        self._rows = sorted(rows.values(), key=lambda row: row["start"])
+        for row in self._rows:
             if not row["exact"]:  # Without a memory map, frame the image itself on 4 KiB bounds.
                 row["start"] = row["start"] // 4096 * 4096
                 row["end"] = -(-row["end"] // 4096) * 4096
-        self._rows = sorted(rows.values(), key=lambda row: row["start"])
-        self.setFixedHeight(len(self._rows) * self.ROW)
+            row["partitions"] = [
+                p for p in partitions if p["address"] < row["end"] and p["address"] + p["size"] > row["start"]
+            ]
+            row["pieces"] = [
+                (low, high, image, partition)
+                for start, end, image in row["spans"]
+                for low, high, partition in split_by_partitions(start, end, row["partitions"])
+            ]
+            row["top"] = top
+            row["height"] = self.TITLE + (self.PARTITION_BAR + self.LABELS if row["partitions"] else self.BAR)
+            top += row["height"] + self.GAP
+        roles = {p["role"] for row in self._rows for p in row["partitions"]}
+        if roles and any(p is None for row in self._rows for *_, p in row["pieces"]):
+            roles.add("other")  # Data in no partition is drawn in the neutral hue.
+        self._legend = [role for role in PARTITION_COLORS["light"] if role in roles]
+        self._legend_top = top - self.GAP + 6
+        height = (self._legend_top + self.LEGEND) if self._legend else max(0.0, top - self.GAP)
+        self.setFixedHeight(round(height))
         self.update()
 
     def rows(self) -> list[dict]:
         return self._rows
 
-    def _bar_rect(self, index: int) -> QRectF:
-        return QRectF(0.5, index * self.ROW + 20.5, self.width() - 1.0, self.BAR)
+    def partitions(self) -> list[dict]:
+        """The partitions drawn, in address order."""
+        return [p for row in self._rows for p in row["partitions"]]
+
+    def _bar_rect(self, row: dict) -> QRectF:
+        height = self.PARTITION_BAR if row["partitions"] else self.BAR
+        return QRectF(0.5, row["top"] + self.TITLE + 0.5, self.width() - 1.0, height)
 
     def _x(self, row: dict, address: int, rect: QRectF) -> float:
         span = max(1, row["end"] - row["start"])
-        return rect.left() + (address - row["start"]) / span * rect.width()
+        offset = min(max(address, row["start"]), row["end"]) - row["start"]
+        return rect.left() + offset / span * rect.width()
+
+    def _color(self, image: int, partition: dict | None) -> QColor:
+        """With partitions, the partition's role, so the map matches its legend; otherwise the image's
+        colour when there are several, else the accent."""
+        if self._legend:
+            return QColor(partition_color(partition["role"] if partition else "other"))
+        if len(self._names) > 1:
+            return QColor(image_color(image))
+        return QColor(theme.current().accent)
 
     def paintEvent(self, event):  # noqa: N802
         current = theme.current()
@@ -604,22 +796,22 @@ class MemoryMapBar(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         small = QFont(self.font())
         small.setPixelSize(12)
+        tiny = QFont(self.font())
+        tiny.setPixelSize(11)
         mono = mono_font(11)
-        for index, row in enumerate(self._rows):
-            rect = self._bar_rect(index)
-            used = sum(end - start for start, end, _ in row["spans"])
+        for row in self._rows:
+            rect = self._bar_rect(row)
+            used = union_size((start, end) for start, end, _ in row["spans"])
             total = row["end"] - row["start"]
             painter.setFont(small)
             painter.setPen(QColor(current.text))
             title = row["name"]
-            painter.drawText(
-                QRectF(0, index * self.ROW, self.width() * 0.5, 18), Qt.AlignmentFlag.AlignLeft, title
-            )
+            painter.drawText(QRectF(0, row["top"], self.width() * 0.5, 18), Qt.AlignmentFlag.AlignLeft, title)
             name_width = painter.fontMetrics().horizontalAdvance(title)
             painter.setFont(mono)
             painter.setPen(QColor(current.text_muted))
             painter.drawText(
-                QRectF(name_width + 10, index * self.ROW + 1, self.width() * 0.6, 18),
+                QRectF(name_width + 10, row["top"] + 1, self.width() * 0.6, 18),
                 Qt.AlignmentFlag.AlignLeft,
                 range_text(row["start"], total),
             )
@@ -627,39 +819,112 @@ class MemoryMapBar(QWidget):
             usage = f"{human_size(used)} / {human_size(total)}" + (
                 f" · {used / total:.0%}" if row["exact"] and total else ""
             )
-            painter.drawText(
-                QRectF(0, index * self.ROW, self.width(), 18), Qt.AlignmentFlag.AlignRight, usage
-            )
+            painter.drawText(QRectF(0, row["top"], self.width(), 18), Qt.AlignmentFlag.AlignRight, usage)
             clip = QPainterPath()
             clip.addRoundedRect(rect, 4, 4)
             painter.setClipPath(clip)
             painter.fillRect(rect, QColor(current.surface_alt))
-            several = len(self._names) > 1
-            for start, end, image in row["spans"]:
+            for partition in row["partitions"]:
+                left = self._x(row, partition["address"], rect)
+                right = self._x(row, partition["address"] + partition["size"], rect)
+                painter.fillRect(
+                    QRectF(left, rect.top(), right - left, rect.height()), partition_tint(partition["role"])
+                )
+            for start, end, image, partition in row["pieces"]:
                 left = self._x(row, start, rect)
                 right = max(left + 2.0, self._x(row, end, rect))
-                color = image_color(image) if several else current.accent
-                painter.fillRect(QRectF(left, rect.top(), right - left, rect.height()), QColor(color))
+                painter.fillRect(
+                    QRectF(left, rect.top(), right - left, rect.height()), self._color(image, partition)
+                )
             for overlap in self._overlaps:
                 start, end = overlap["address"], overlap["address"] + overlap["length"]
                 if start < row["end"] and end > row["start"]:
-                    left = self._x(row, max(start, row["start"]), rect)
-                    right = max(left + 3.0, self._x(row, min(end, row["end"]), rect))
+                    left = self._x(row, start, rect)
+                    right = max(left + 3.0, self._x(row, end, rect))
                     painter.fillRect(
                         QRectF(left, rect.top(), right - left, rect.height()), QColor(current.danger)
                     )
+            # A 2 px gap of card surface where one partition ends and the next begins.
+            edges = {p["address"] for p in row["partitions"]} | {
+                p["address"] + p["size"] for p in row["partitions"]
+            }
+            for edge in sorted(edges):
+                if row["start"] < edge < row["end"]:
+                    x = self._x(row, edge, rect)
+                    painter.fillRect(QRectF(x - 1.0, rect.top(), 2.0, rect.height()), QColor(current.surface))
             painter.setClipping(False)
             painter.setPen(QPen(QColor(current.border_strong), 1))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRoundedRect(rect, 4, 4)
+            if row["partitions"]:
+                self._paint_names(painter, row, rect, tiny)
+        if self._legend:
+            self._paint_legend(painter, tiny)
         painter.end()
+
+    def _paint_names(self, painter: QPainter, row: dict, rect: QRectF, font: QFont) -> None:
+        """Each partition's name under it, where it fits; the tooltip and the table name the rest."""
+        current = theme.current()
+        painter.setFont(font)
+        metrics = painter.fontMetrics()
+        written = {id(p) for *_, p in row["pieces"] if p is not None}
+        for partition in row["partitions"]:
+            left = self._x(row, partition["address"], rect)
+            right = self._x(row, partition["address"] + partition["size"], rect)
+            room = right - left - 4
+            text = partition["name"]
+            if metrics.horizontalAdvance(text) > room:
+                if room < 56:
+                    continue
+                text = metrics.elidedText(text, Qt.TextElideMode.ElideRight, int(room))
+            painter.setPen(QColor(current.text_secondary if id(partition) in written else current.text_muted))
+            painter.drawText(
+                QRectF(left + 2, rect.bottom() + 3, room, self.LABELS - 3),
+                Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
+                text,
+            )
+
+    def _paint_legend(self, painter: QPainter, font: QFont) -> None:
+        current = theme.current()
+        painter.setFont(font)
+        metrics = painter.fontMetrics()
+        top = self._legend_top
+        x = 0.0
+        for role in self._legend:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(partition_color(role)))
+            painter.drawRoundedRect(QRectF(x, top + 4, 10, 10), 3, 3)
+            painter.setPen(QColor(current.text_secondary))
+            name = ROLE_NAMES[role]
+            painter.drawText(
+                QRectF(x + 15, top, 200, 18), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, name
+            )
+            x += 15 + metrics.horizontalAdvance(name) + 16
+        # The key to solid and pale, in a neutral hue so it is not read as one of the roles.
+        keys = (("写入", QColor(partition_color("other"))), ("不写入", partition_tint("other")))
+        right = float(self.width())
+        for text, color in reversed(keys):
+            width = metrics.horizontalAdvance(text)
+            right -= width
+            painter.setPen(QColor(current.text_muted))
+            painter.drawText(
+                QRectF(right, top, width + 1, 18),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                text,
+            )
+            right -= 15
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(color)
+            painter.drawRoundedRect(QRectF(right, top + 4, 10, 10), 3, 3)
+            right -= 14
 
     def mouseMoveEvent(self, event):  # noqa: N802
         position = event.position()
-        index = int(position.y() // self.ROW)
-        if 0 <= index < len(self._rows):
-            row = self._rows[index]
-            rect = self._bar_rect(index)
+        row = next(
+            (r for r in self._rows if r["top"] <= position.y() < r["top"] + r["height"] + self.GAP / 2), None
+        )
+        if row is not None:
+            rect = self._bar_rect(row)
             address = row["start"] + (position.x() - rect.left()) / max(1.0, rect.width()) * (
                 row["end"] - row["start"]
             )
@@ -668,29 +933,53 @@ class MemoryMapBar(QWidget):
                 start, end = overlap["address"], overlap["address"] + overlap["length"]
                 if start - slack <= address <= end:
                     names = " 与 ".join(self._name(index) for index in overlap["images"])
-                    QToolTip.showText(
-                        event.globalPosition().toPoint(),
-                        f"重叠：{names}\n{range_text(start, end - start)}\n{end - start:,} 字节",
-                        self,
-                    )
+                    self._tip(event, f"重叠：{names}\n{range_text(start, end - start)}\n{end - start:,} 字节")
                     return
-            for start, end, image in row["spans"]:
-                if start - slack <= address <= end:
-                    owner = f"{self._name(image)}\n" if len(self._names) > 1 else ""
-                    QToolTip.showText(
-                        event.globalPosition().toPoint(),
-                        f"{owner}{range_text(start, end - start)}\n{end - start:,} 字节",
-                        self,
-                    )
+            # Partitions are exact; image pieces get the slack so a thin one can still be pointed at.
+            partition = next(
+                (p for p in row["partitions"] if p["address"] <= address < p["address"] + p["size"]), None
+            )
+            for start, end, image, owner in row["pieces"]:
+                if owner is partition and start - slack <= address <= end:
+                    lines = [self._name(image)] if len(self._names) > 1 else []
+                    if row["partitions"]:
+                        lines.append(self._partition_text(owner))
+                    lines += [range_text(start, end - start), f"写入 {end - start:,} 字节"]
+                    self._tip(event, "\n".join(lines))
                     return
+            if partition is not None:
+                size = partition["size"]
+                amount = union_size(
+                    (start, end) for start, end, _, owner in row["pieces"] if owner is partition
+                )
+                self._tip(
+                    event,
+                    f"{self._partition_text(partition)}\n{range_text(partition['address'], size)}"
+                    f"\n{human_size(size)} · " + (f"写入 {human_size(amount)}" if amount else "不写入"),
+                )
+                return
         QToolTip.hideText()
+
+    def _tip(self, event, text: str) -> None:
+        QToolTip.showText(event.globalPosition().toPoint(), text, self)
+
+    @staticmethod
+    def _partition_text(partition: dict | None) -> str:
+        if partition is None:
+            return "不在任何分区内"
+        detail = partition.get("note") or ROLE_NAMES.get(partition["role"], "")
+        return partition["name"] if detail == partition["name"] else f"{partition['name']} · {detail}"
 
     def _name(self, index: int) -> str:
         return self._names[index] if 0 <= index < len(self._names) else f"镜像 {index + 1}"
 
 
 class HexTableModel(QAbstractTableModel):
-    """Virtual hex view; keeps the full read data but renders a bounded preview."""
+    """Virtual hex view; keeps the full read data but renders a bounded preview.
+
+    Reading addresses that the previous read covered marks the bytes that differ from it, the way a
+    debugger's memory window does: ``changed_count`` over the whole read, the cells over the preview.
+    """
 
     PREVIEW_BYTES = 65536
 
@@ -698,12 +987,54 @@ class HexTableModel(QAbstractTableModel):
         super().__init__(parent)
         self.address = 0
         self.raw = b""
+        self.previous: tuple[int, bytes] = (0, b"")
+        self.compared = False  # Whether the previous read covered some of these addresses.
+        self.changed_count = 0
+        self._changed: frozenset[int] = frozenset()
         self._font = mono_font(12)
+        self._bold = mono_font(12)
+        self._bold.setWeight(QFont.Weight.Bold)
 
     def set_data(self, address: int, data: bytes) -> None:
         self.beginResetModel()
+        if self.raw:
+            self.previous = (self.address, self.raw)
         self.address, self.raw = address, data
+        self.compared, self.changed_count, self._changed = False, 0, frozenset()
+        before, old = self.previous
+        low, high = max(address, before), min(address + len(data), before + len(old))
+        if old and high > low:
+            new, was = data[low - address : high - address], old[low - before : high - before]
+            # Bytes that differ are the non-zero bytes of the XOR, which ints compute fast at any size.
+            xor = (int.from_bytes(new, "little") ^ int.from_bytes(was, "little")).to_bytes(len(new), "little")
+            start = low - address
+            shown = xor[: max(0, self.PREVIEW_BYTES - start)]
+            self.compared = True
+            self.changed_count = len(xor) - xor.count(0)
+            self._changed = frozenset(start + index for index, value in enumerate(shown) if value)
         self.endResetModel()
+
+    def changed(self, offset: int) -> bool:
+        """Whether the byte at ``offset`` of this read differs from the previous read."""
+        return offset in self._changed
+
+    def _previous_byte(self, address: int) -> int | None:
+        before, old = self.previous
+        return old[address - before] if 0 <= address - before < len(old) else None
+
+    def _tooltip(self, at: int) -> str:
+        """The byte's address and value, and the little-endian words that start there."""
+        value, address = self.raw[at], self.address + at
+        char = f" · '{chr(value)}'" if 32 <= value < 127 else ""
+        lines = [f"0x{address:08X}", f"u8   0x{value:02X} · {value}{char}"]
+        for size, name in ((2, "u16"), (4, "u32")):
+            if at + size <= len(self.raw):
+                word = int.from_bytes(self.raw[at : at + size], "little")
+                lines.append(f"{name:<4} 0x{word:0{size * 2}X} · {word}")
+        if self.changed(at):
+            old = self._previous_byte(address)
+            lines.append(f"上次读取为 0x{old:02X}" if old is not None else "与上次读取不同")
+        return "\n".join(lines)
 
     def rowCount(self, parent=QModelIndex()):  # noqa: N802
         if parent.isValid():
@@ -726,8 +1057,10 @@ class HexTableModel(QAbstractTableModel):
         if not index.isValid():
             return None
         offset, column = index.row() * 16, index.column()
+        at = offset + column - 1
+        byte = 1 <= column <= 16 and at < len(self.raw)
         if role == Qt.ItemDataRole.FontRole:
-            return self._font
+            return self._bold if byte and self.changed(at) else self._font
         if role == Qt.ItemDataRole.TextAlignmentRole:
             if column == 17:
                 return int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
@@ -738,19 +1071,20 @@ class HexTableModel(QAbstractTableModel):
                 return QColor(current.text_muted)
             if column == 17:
                 return QColor(current.text_secondary)
-            at = offset + column - 1
-            # Erased flash reads 0xFF; fading it makes written data stand out.
-            if at < len(self.raw) and self.raw[at] == 0xFF:
-                return QColor(current.border_hover)
-            return QColor(current.text)
+            if not byte:
+                return None
+            return QColor(current.danger) if self.changed(at) else byte_color(self.raw[at])
+        if role == Qt.ItemDataRole.ToolTipRole:
+            return self._tooltip(at) if byte else None
         if role != Qt.ItemDataRole.DisplayRole:
             return None
         if column == 0:
             return f"{self.address + offset:08X}"
         if column == 17:
-            return "".join(chr(byte) if 32 <= byte < 127 else "·" for byte in self.raw[offset : offset + 16])
-        at = offset + column - 1
-        return f"{self.raw[at]:02X}" if at < len(self.raw) else ""
+            return "".join(
+                chr(value) if 32 <= value < 127 else "·" for value in self.raw[offset : offset + 16]
+            )
+        return f"{self.raw[at]:02X}" if byte else ""
 
     def dump(self, limit: int | None = None) -> str:
         data = self.raw if limit is None else self.raw[:limit]

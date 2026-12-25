@@ -10,7 +10,7 @@ import weakref
 from functools import lru_cache
 
 from PySide6.QtCore import QByteArray, QRectF, Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QLabel
 
@@ -72,6 +72,8 @@ PATHS = {
 }
 
 SIZES = (16, 20, 24, 32, 40, 48, 64)
+# Run controls keep the colours debuggers use: run green, pause amber, stop red, reset blue.
+CONTROL_ROLES = {"play": "success", "pause": "warning", "stop": "danger", "reset": "accent"}
 
 
 def _render(name: str, color: str, size: int) -> QPixmap:
@@ -93,13 +95,16 @@ APP_SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 
 
 def app_pixmap(size: int) -> QPixmap:
-    """The program's icon at ``size`` pixels: the chip of the navigation's mark, on the accent colour."""
+    """The program's icon at ``size`` pixels: the chip of the navigation's mark, on the brand gradient."""
     result = QPixmap(size, size)
     result.fill(Qt.GlobalColor.transparent)
     painter = QPainter(result)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QColor(theme.LIGHT.accent))
+    gradient = QLinearGradient(0, 0, size, size)
+    gradient.setColorAt(0, QColor(theme.BRAND[0]))
+    gradient.setColorAt(1, QColor(theme.BRAND[1]))
+    painter.setBrush(gradient)
     radius = size * 0.22
     painter.drawRoundedRect(QRectF(0, 0, size, size), radius, radius)
     glyph = max(1, round(size * 0.7))
@@ -137,7 +142,8 @@ _bindings: list[tuple] = []
 
 
 def bind(widget, name: str, role: str = "text_secondary", checked_role: str | None = None, size: int = 16):
-    """Give a button or label an icon coloured by a theme role; it follows theme changes."""
+    """Give a button or label an icon coloured by a theme role (see ``theme.color``); it follows theme
+    changes."""
     entry = (weakref.ref(widget), name, role, checked_role, size)
     _bindings.append(entry)
     _apply(widget, *entry[1:])
@@ -156,12 +162,11 @@ def rebind(widget, name: str, role: str | None = None) -> None:
 
 
 def _apply(widget, name: str, role: str, checked_role: str | None, size: int) -> None:
-    current = theme.current()
-    color = getattr(current, role)
+    color = theme.color(role)
     if isinstance(widget, QLabel):
         widget.setPixmap(pixmap(name, color, size, widget.devicePixelRatioF()))
     else:
-        widget.setIcon(icon(name, color, getattr(current, checked_role) if checked_role else None))
+        widget.setIcon(icon(name, color, theme.color(checked_role) if checked_role else None))
 
 
 def refresh() -> None:

@@ -126,6 +126,23 @@ DARK = Theme(
 
 THEMES = {"light": LIGHT, "dark": DARK}
 
+# Each page's hue: its navigation entry when selected and the badge by its title. The first step is
+# for light surfaces, the second for dark ones and for the rail, which is dark in both themes.
+SECTIONS = {
+    "program": ("#2563eb", "#60a5fa"),
+    "memory": ("#0d9488", "#2dd4bf"),
+    "erase": ("#ea580c", "#fb923c"),
+    "backup": ("#16a34a", "#4ade80"),
+    "compare": ("#7c3aed", "#a78bfa"),
+    "device": ("#0284c7", "#38bdf8"),
+    "terminal": ("#d97706", "#fbbf24"),
+    "watch": ("#db2777", "#f472b6"),
+    "diagnostics": ("#e11d48", "#fb7185"),
+}
+# The brand mark and the progress bars run from the accent into violet.
+BRAND = ("#4f7cff", "#8b5cf6")
+PROGRESS_END = {"light": "#8b5cf6", "dark": "#a78bfa"}
+
 # The console reads like a terminal in both modes.
 CONSOLE = {
     "background": "#11151c",
@@ -180,6 +197,33 @@ def current() -> Theme:
     return _current
 
 
+def mix(color: str, base: str, amount: float) -> str:
+    """``amount`` of ``color`` over ``base``, as an opaque colour."""
+    a, b = QColor(color), QColor(base)
+    channels = (round(y + (x - y) * amount) for x, y in zip(a.getRgb()[:3], b.getRgb()[:3]))
+    return "#{:02x}{:02x}{:02x}".format(*channels)
+
+
+def section_color(section: str, theme: Theme | None = None, rail: bool = False) -> str:
+    light, dark = SECTIONS[section]
+    return dark if rail or (theme or _current).name == "dark" else light
+
+
+def section_soft(section: str, theme: Theme | None = None) -> str:
+    """The badge background: a little of the page's hue on the card surface."""
+    theme = theme or _current
+    dark = theme.name == "dark"
+    return mix(section_color(section, theme), theme.surface, 0.16 if dark else 0.10)
+
+
+def color(role: str) -> str:
+    """A theme role's colour by name; ``section:<page>`` and ``section:<page>:rail`` give a page's hue."""
+    if role.startswith("section:"):
+        _, section, *place = role.split(":")
+        return section_color(section, rail=place == ["rail"])
+    return getattr(_current, role)
+
+
 def resolve(mode: str, system_dark: bool) -> Theme:
     return DARK if mode == "dark" or (mode == "system" and system_dark) else LIGHT
 
@@ -211,7 +255,10 @@ QToolTip { color: $text; background: $surface; border: 1px solid $border_strong;
 
 /* Navigation rail */
 QFrame#rail { background: $rail; }
-QLabel#brandMark { background: $accent; border-radius: 11px; }
+QLabel#brandMark {
+    background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 1, stop: 0 $brand_start, stop: 1 $brand_end);
+    border-radius: 11px;
+}
 QToolButton#navButton {
     color: $rail_text; background: transparent; border: none; border-radius: 10px;
     padding: 8px 0 6px 0; font-size: 12px;
@@ -227,6 +274,12 @@ QFrame#header { background: $surface; border: none; border-bottom: 1px solid $bo
 QFrame#statusBar { background: $surface; border: none; border-top: 1px solid $border; }
 QFrame#statusBar QLabel { color: $text_secondary; font-size: 12px; }
 QLabel#statusTask { color: $text; }
+QFrame#connState { background: $surface_alt; border: 1px solid $border; border-radius: 14px; }
+QFrame#connState[level="success"] { background: $success_soft; border-color: transparent; }
+QFrame#connState[level="accent"] { background: $accent_soft; border-color: transparent; }
+QFrame#connState[level="warning"] { background: $warning_soft; border-color: transparent; }
+QFrame#connState[level="danger"] { background: $danger_soft; border-color: transparent; }
+QFrame#connState QLabel { color: $text; }
 QFrame#vline { background: $border; border: none; min-width: 1px; max-width: 1px; }
 
 /* Cards and text roles */
@@ -301,7 +354,7 @@ QLineEdit:focus, QComboBox:focus, QPlainTextEdit#dataInput:focus { border-color:
 QLineEdit:disabled, QComboBox:disabled { background: $surface_alt; color: $text_muted; border-color: $border; }
 QLineEdit[mono="true"], QPlainTextEdit#dataInput { font-family: $mono_font; }
 QLineEdit[invalid="true"] { border-color: $danger; }
-QComboBox { padding-right: 28px; }
+QComboBox { padding-right: 28px; combobox-popup: 0; }
 QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: center right; width: 26px; border: none; }
 QComboBox::down-arrow { image: url($arrow); width: 12px; height: 12px; }
 QComboBox::down-arrow:disabled { image: url($arrow_disabled); }
@@ -345,6 +398,7 @@ QTableView {
 QTableView::item { border: none; padding: 0 6px; }
 QTableView[flat="true"] { border: none; border-radius: 0; background: transparent; }
 QTableView#hexView::item { padding: 0; }
+QTableView#hexView::item:hover { background: $accent_soft; border-radius: 4px; }
 QHeaderView { background: transparent; border: none; }
 QHeaderView::section {
     background: $surface_alt; color: $text_muted; border: none; border-bottom: 1px solid $border;
@@ -376,7 +430,10 @@ QListWidget#flowItems::item:disabled { color: $text_muted; background: transpare
 
 /* Progress */
 QProgressBar { background: $surface_alt; border: none; border-radius: 3px; }
-QProgressBar::chunk { background: $accent; border-radius: 3px; }
+QProgressBar::chunk {
+    background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 0, stop: 0 $accent, stop: 1 $progress_end);
+    border-radius: 3px;
+}
 
 /* Banners */
 QFrame#banner { border-radius: 10px; border: 1px solid transparent; }
@@ -398,13 +455,19 @@ QPushButton#segment {
     color: $text_secondary; min-height: 18px;
 }
 QPushButton#segment:hover { color: $text; background: transparent; }
-QPushButton#segment:checked { background: $surface; border-color: $border; color: $text; font-weight: 600; }
+QPushButton#segment:checked { background: $surface; border-color: $border; color: $accent; font-weight: 600; }
 
 /* Firmware drop zone */
 QFrame#dropZone { background: $surface_alt; border: 2px dashed $border_strong; border-radius: 12px; }
 QFrame#dropZone[active="true"] { background: $accent_soft; border-color: $accent; }
 QFrame#fileCard[active="true"] { border: 2px dashed $accent; }
 QLabel#fileBadge { background: $accent_soft; border-radius: 12px; }
+QLabel#pageBadge { border-radius: 11px; }
+QLabel#emptyBadge { background: $surface_alt; border-radius: 14px; }
+QLabel#dropBadge {
+    background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 1, stop: 0 $brand_start, stop: 1 $brand_end);
+    border-radius: 16px;
+}
 QLabel#fileBadge[tone="danger"] { background: $danger_soft; }
 
 /* Console */
@@ -490,8 +553,22 @@ QDialog QPlainTextEdit { background: $surface_alt; border: 1px solid $border; bo
 )
 
 
+def _section_rules(theme: Theme) -> str:
+    """Per page: the selected navigation entry, the title badge and empty states, in the page's hue."""
+    rules = []
+    for section in SECTIONS:
+        rail = mix(section_color(section, rail=True), theme.rail, 0.2)
+        soft = section_soft(section, theme)
+        rules.append(f'QToolButton#navButton[section="{section}"]:checked {{ background: {rail}; }}')
+        rules.append(
+            f'QLabel#pageBadge[section="{section}"], QLabel#emptyBadge[section="{section}"] '
+            f"{{ background: {soft}; }}"
+        )
+    return "\n".join(rules) + "\n"
+
+
 def stylesheet(theme: Theme) -> str:
-    return _TEMPLATE.substitute(
+    return _section_rules(theme) + _TEMPLATE.substitute(
         asdict(theme),
         ui_font=UI_FONT,
         mono_font=MONO_FONT,
@@ -509,6 +586,9 @@ def stylesheet(theme: Theme) -> str:
         console_hover=CONSOLE["hover"],
         console_selection=CONSOLE["selection"],
         terminal_text=TERMINAL["text"],
+        brand_start=BRAND[0],
+        brand_end=BRAND[1],
+        progress_end=PROGRESS_END[theme.name],
     )
 
 

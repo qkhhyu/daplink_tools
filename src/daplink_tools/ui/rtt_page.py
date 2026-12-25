@@ -1878,7 +1878,8 @@ class RttPage(Page):
             if self.pause_button.text():  # Empty: the narrowest header, which shows the icon only.
                 self.pause_button.setText(text)
             self.pause_button.setAccessibleName(text)
-            icons.rebind(self.pause_button, "play" if resuming else "pause")
+            glyph = "play" if resuming else "pause"
+            icons.rebind(self.pause_button, glyph, icons.CONTROL_ROLES[glyph])
             self.pause_button.setToolTip(PAUSE_TIPS[resuming])
         self._sync_header()
 

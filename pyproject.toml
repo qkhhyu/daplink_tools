@@ -14,6 +14,7 @@ dependencies = [
     "intelhex>=2.3,<3",
     "pyelftools>=0.32,<1",
     "pyserial>=3.5,<4",
+    "pyyaml>=6,<7",  # partitions.yml of nRF Connect SDK builds; pyOCD needs it as well.
 ]
 
 [project.optional-dependencies]
