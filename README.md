@@ -59,7 +59,7 @@ python -m venv .venv
 - 变量观察：加载 ELF（可直接使用烧录页的固件或 RTT 页的 ELF，也可拖到变量页），按名字搜索全局和静态变量，或输入表达式（如 `g_state.sensors[0].raw`、`文件名::变量`）；不用 ELF 时按地址和类型添加。结构体展开为成员。最多 64 项、合计 4 KiB，周期 10 ms–60 s；未连接时以附加方式连接，不复位、不暂停目标。表格显示当前值（可切换十六进制）、类型、地址和来源；勾选的数值项画随时间的曲线（最多 8 条），数组可看最新一次采样的波形。目标运行中读取时各项不是同一时刻的值，界面会注明。“记录”把每个采样写入 CSV（Excel 可直接打开）和描述文件，默认在工具根目录下的 `watch`。在变量页按 F5 烧录后采样暂停：ELF 没变时直接继续，重新编译过则按新地址重新解析后开始。
 - 串口终端：终端页标题行在“RTT / 串口”之间切换，两者各自在后台接收。端口列表标出当前探针的虚拟串口（USB 序列号相同）；文本或 HEX 收发、编码与分行方式、DTR / RTS、断开后自动重新打开；日志文件与 RTT 相同（默认在工具根目录下的 `serial`）。串口不占用 SWD 会话，烧录时照常收发。模拟模式提供 `SIM-UART0`，输出跟随模拟目标。
 - 自动验证：烧录页标题行切换到“自动验证”，编辑流程（烧录、复位、等待输出、观察输出、发送、延时；等待条件为包含或正则，带超时和失败条件），F5 运行；逐步显示状态，结束后给出结果、失败原因和 JSON 报告（默认在工具根目录下的 `reports`），失败时保存故障快照，可在诊断页打开。流程只有固定的步骤和字段，没有脚本或外部命令。流程保存在项目配置中，也可导出为流程文件，用命令行 `daplink-flow` 运行。
-- GDB 服务：设备页“调试服务”在当前连接上开启 GDB 远程端口（默认 3333，只允许本机），供 arm-none-eabi-gdb 或 VS Code Cortex-Debug（external）连接，可复制 GDB 命令和 `launch.json` 片段。运行期间由 GDB 独占目标，烧录、读写、RTT 和变量采样暂不可用。
+- GDB 服务：设备页“调试服务”在当前连接上开启 GDB 远程端口（默认 3333，只允许本机），供 arm-none-eabi-gdb 或 VS Code Cortex-Debug（external）连接，可复制 GDB 命令和 `launch.json` 片段。运行期间由 GDB 独占目标，烧录、读写、RTT 和变量采样暂不可用。用法见 [GDB 调试](#gdb-调试)。
 - OpenOCD 后端：连接设置中把后端改为 OpenOCD（只支持 CMSIS-DAP），在本机设置中填写 OpenOCD 程序、接口和目标配置。读写内存、RTT、变量、诊断和 GDB 服务可用；目标配置有覆盖 Flash 的 flash bank 时才能烧录和擦除，否则界面说明原因。设备页另有 OpenOCD 控制台。OpenOCD 进程随工作进程结束。
 - 诊断：“读取快照”暂停 CPU 几十毫秒，读取内核寄存器、故障寄存器、栈和 PC 附近的代码后恢复运行（可选读取后保持暂停）；未连接时以附加方式连接，不复位、不暂停目标，故障现场不会被破坏。报告给出故障原因（逐位解释 CFSR、HFSR 等）、出错位置和指令、异常栈帧，以及按 ELF 的 CFI 得到的调用链，每一帧都能展开依据；没有 CFI 或栈不够时停止并说明原因，不猜测。ELF 与变量页、RTT 页共用。快照可以保存（默认在工具根目录下的 `snapshots`）并在没有硬件时打开，也可以导出文本报告。外设部分按 SVD 列出外设和寄存器，字段带枚举名；nRF54L15 使用 pyOCD 自带的 SVD，其它目标选择 SVD 文件。“读取”不暂停 CPU，只写和读后清除等有副作用的寄存器不自动读取。
 - 辅助：浅色 / 深色 / 跟随系统主题；底部日志（Ctrl+L，有错误时显示计数）；JSON 项目配置；关闭时保存窗口和上次参数；工作进程重启；在安全边界取消。快捷键 Ctrl+1…9 切换页面，Ctrl+Enter 在烧录页开始烧录。
@@ -85,6 +85,115 @@ Flash 写入默认保留涉及擦除块中未覆盖的数据，仍会使用目�
 1. 停止 RTT、变量观察和 GDB。选择 pyOCD、CMSIS-DAP 探针和内置目标 `nrf54l` 或 `nrf54lm20a`，不要加载外部 Pack。普通连接失败时可直接进行下一步。
 2. 打开「擦除 → Recover 解锁…」，核对探针完整序列号、所接芯片和 SWD 时钟。确认要永久清空时，输入大写 `RECOVER` 并点击「执行 Recover」。
 3. 等待 CTRL-AP 擦除、复位和主 RRAM 查空完成。期间无法取消，请保持供电和探针连接。操作结束后工具会断开连接，可重新连接并烧录。查空结果仅覆盖主 RRAM。
+
+## GDB 调试
+
+工具在已打开的连接上提供 GDB 远程端口，调试器连这个端口调试目标，不另开程序占用探针。可以用命令行 `arm-none-eabi-gdb`，也可以用 VS Code 的 Cortex-Debug 扩展做源码级调试。下面以 pyOCD 后端和 nRF54L15 为例。
+
+### 准备
+
+- 工具链：[Arm GNU Toolchain](https://developer.arm.com/downloads/-/arm-gnu-toolchain-downloads)，`arm-none-eabi-gdb` 需 9 及以上版本（已用 14.3 验证）。把它的 `bin` 目录加入 PATH，或在 VS Code 配置中指定（见下文）。
+- 固件的 ELF：必须和板子上正在运行的固件是同一次编译的产物，否则源码行、变量和断点都对不上。Zephyr / nRF Connect SDK 工程的 ELF 在构建目录中：用 sysbuild 时为 `build/<应用名>/zephyr/zephyr.elf`，否则为 `build/zephyr/zephyr.elf`。HEX、BIN 没有符号，只能看寄存器、内存和汇编。
+
+### 启动 GDB 服务
+
+1. 用 pyOCD 后端连接目标。
+2. 打开设备页（Ctrl+6）的“调试服务”。端口默认 3333，“只允许本机连接”默认勾选，保持即可。
+3. 点“启动 GDB 服务”，状态变为“监听中”。如果 RTT 采集或变量采样正在进行，会先确认停止它们。
+
+服务运行期间由 GDB 独占目标：烧录、读写内存、运行控制、RTT 采集和变量采样都不可用，连接栏显示 GDB 标记。调试器连上时目标暂停，状态变为“GDB 已连接”；最后一个调试器断开后目标恢复运行，服务继续监听，可以再次连接。用完点“停止 GDB 服务”（还有调试器连着时会先确认），调试器的连接随即关闭，目标交还工具。
+
+### 命令行 GDB
+
+在 PowerShell 或 cmd 中运行（在 Git Bash 中按 Ctrl+C 可能直接结束 GDB）：
+
+```powershell
+arm-none-eabi-gdb build\zephyr\zephyr.elf -ex "target extended-remote localhost:3333"
+```
+
+“调试服务”中的“复制”按钮复制的就是 `target extended-remote localhost:3333`。常用命令：
+
+| 命令 | 作用 |
+| --- | --- |
+| `bt`、`info registers` | 调用栈、寄存器 |
+| `p 变量名`、`x/16wx 0x20000000` | 变量、内存 |
+| `break 函数名`、`break main.c:120` | 设断点 |
+| `continue`；Ctrl+C | 继续运行；暂停 |
+| `next`、`step`、`finish` | 单步跳过、单步进入、运行到当前函数返回 |
+| `detach`，再 `quit` | 结束调试，目标继续运行 |
+
+### VS Code（Cortex-Debug）
+
+Cortex-Debug 以 `external` 方式连接工具的 GDB 服务，探针仍由工具持有。不要使用 `servertype` 为 `pyocd`、`openocd` 或 `jlink` 的配置：那样 Cortex-Debug 会自己再启动一个 GDB 服务器，与工具争用探针。
+
+**第一次使用时配置**
+
+1. 在 VS Code 扩展中安装 Cortex-Debug（`marus25.cortex-debug`）。外设寄存器、内存等面板会作为依赖一起安装。
+2. 用 VS Code 打开固件工程目录，打开 `.vscode/launch.json`；没有就新建，可直接使用下面的完整示例。
+3. 在工具的“调试服务”中点“复制 Cortex-Debug 配置”，把复制的配置项粘贴到 `configurations` 数组中。`executable` 取烧录页的 ELF；烧录页是 HEX 等文件时取终端页（RTT）的 ELF；都没有时是默认路径，需要手动改。
+4. 确认 `executable` 指向正在运行的固件的 ELF；sysbuild 工程一般要改为 `${workspaceFolder}/build/<应用名>/zephyr/zephyr.elf`。路径用 `/` 分隔。
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "DAPLink Tools (GDB)",
+      "type": "cortex-debug",
+      "request": "attach",
+      "servertype": "external",
+      "gdbTarget": "localhost:3333",
+      "executable": "${workspaceFolder}/build/zephyr/zephyr.elf",
+      "cwd": "${workspaceFolder}"
+    }
+  ]
+}
+```
+
+按需在配置项中添加：
+
+- `"armToolchainPath"`：工具链不在 PATH 中时，填它的 `bin` 目录，如 `"C:/Program Files (x86)/Arm GNU Toolchain arm-none-eabi/14.3 rel1/bin"`。Cortex-Debug 从这里找 GDB、`objdump` 和 `nm`。也可以在 VS Code 用户设置中填 `cortex-debug.armToolchainPath`，对所有工程生效。
+- `"svdFile"`：让 XPERIPHERALS 面板按 SVD 显示外设寄存器。nRF54L15 的 SVD 在 nRF Connect SDK 中：v3.2 为 `<SDK>/modules/hal/nordic/nrfx/bsp/stable/mdk/nrf54l15_application.svd`，v2.9、v3.0 为 `<SDK>/modules/hal/nordic/nrfx/mdk/nrf54l15_application.svd`。
+- 在工具中改了端口时，`gdbTarget` 跟着改。
+
+**开始调试**
+
+1. 在工具中启动 GDB 服务。
+2. 在 VS Code 的“运行和调试”视图（Ctrl+Shift+D）中选择“DAPLink Tools (GDB)”，按 F5。
+3. 连上后目标停在当前位置：编辑器跳到对应的源码行，“调用堆栈”面板显示停在哪个函数，工具中的状态变为“GDB 已连接”。这是附加方式，不复位、不烧录。
+4. 在行号左侧单击设断点，按 F5 继续运行。
+
+| 操作 | 按键 |
+| --- | --- |
+| 继续 | F5 |
+| 暂停 | F6 |
+| 单步跳过 | F10 |
+| 单步进入 | F11 |
+| 跳出当前函数 | Shift+F11 |
+| 断开连接 | Shift+F5 |
+
+“变量”和“监视”面板查看变量，XPERIPHERALS 面板查看外设寄存器（需要 `svdFile`）。“调试控制台”中可以直接输入 GDB 命令，如 `info registers`、`x/16wx 0x20000000`。
+
+**结束调试**：点调试工具栏的“断开连接”（Shift+F5）。Cortex-Debug 先暂停目标、删除断点再分离，之后目标继续运行；工具中的服务回到“监听中”，再按 F5 可以重新连接。
+
+不要点调试工具栏的“重启”（Ctrl+Shift+F5）和 Cortex-Debug 的“Reset device”：两者都发送 `monitor reset halt` 复位芯片，尚未在实机上验证。`request` 也保持 `attach`：`launch` 会复位芯片并用 GDB 的 `load` 下载固件，这两步同样未验证。烧录请用工具的烧录页。
+
+### 改代码后重新调试
+
+1. 结束调试：VS Code 中断开连接，或在 GDB 中 `detach` 后 `quit`。
+2. 在工具中停止 GDB 服务，在烧录页烧录新固件。
+3. 再次启动 GDB 服务，在 VS Code 中按 F5 连接。ELF 路径没变时不用改配置。
+
+### 注意事项
+
+- 断点：代码在 RRAM 中，只能用硬件断点，数量有限；用完后新断点会设置失败，删掉不用的即可。
+- 连上就暂停：调试器连上时目标暂停。如果蓝牙等无线协议栈正在运行，暂停后可能断连，或进入固件自己的故障处理。
+- HardFault：服务运行期间固件发生 HardFault 时，CPU 停在故障入口（pyOCD 默认的向量捕获），连上就能看调用栈和寄存器；停止服务后恢复原来的设置。
+- RTT：服务运行期间工具不能采集 RTT，Cortex-Debug 的 RTT 也用不了。需要看日志时用串口终端（不占用 SWD），或停止服务后再采集。
+- 编译优化：单步时跳来跳去、变量显示 `<optimized out>`，是编译优化造成的。Zephyr 工程调试时可在 `prj.conf` 中加 `CONFIG_DEBUG_OPTIMIZATIONS=y`（代码会变大）。
+- 连不上：先看工具中服务是否为“监听中”、端口是否与 `gdbTarget` 一致；VS Code 提示找不到 GDB 时设置 `armToolchainPath`。仍有问题时在配置项中加 `"showDevDebugOutput": "raw"` 再连接一次，把调试控制台的输出和工具的日志一起反馈。
+
+实机验证情况（nRF54L15 + CMSIS-DAP）：GDB 服务的连接、读寄存器和内存、断点、单步和断开已验证。VS Code 的连接和断开流程按 Cortex-Debug 1.12.1 的实现核对过，连接时发送的 `monitor halt` 已用模拟目标测试，尚未在实机上运行。`load` 和 `monitor reset halt` 尚未验证。
 
 ## RTT 后端与命令行
 

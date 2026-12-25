@@ -273,7 +273,7 @@ worker（模拟，不需要硬件）：
 
 ## 实机待验证
 
-- pyOCD GDB 服务：VS Code Cortex-Debug（external）连接；`load`（页缓冲修正生效）和 `monitor reset halt`（会改写固件、复位目标，验证时未执行）。
+- pyOCD GDB 服务：VS Code Cortex-Debug（external）连接。按 1.12.1 的实现核对：attach 先 `target-select extended-remote`，再 `monitor halt`（已用模拟目标测试，命令在服务的核上执行）；断开时暂停、删除断点后 `target-detach`；“重启”和“Reset device”发送 `monitor reset halt`。用法见 [README](../README.md#gdb-调试)。`load`（页缓冲修正生效）和 `monitor reset halt`（会改写固件、复位目标，验证时未执行）。
 - OpenOCD 0.12.0（本机为 sysprogs 构建）+ DAPLink：`adapter serial` 能否选中指定探针、`attach` 是否不暂停目标、初始化后有哪些内存和寄存器命令（`read_memory`、`get_reg`）、寄存器名称、GDB 连接与断开的输出文字、重启进程开关 GDB 端口的用时与对目标的影响。
 - OpenOCD 持有探针时 pyOCD 的枚举（Windows 上 CMSIS-DAP v2 的独占）和 `held_by` 的显示；从 OpenOCD 切回 pyOCD 时探针能否立即打开。
 - 结束 worker（任务管理器）后 OpenOCD 进程是否随之结束、探针能否再次打开。

@@ -170,9 +170,14 @@ class GdbCard(QFrame):
             return
         self.start_requested.emit(params)
 
-    def set_executable(self, path: str) -> None:
-        """The firmware ELF the program page or the terminal uses, for the Cortex-Debug snippet."""
-        self.executable = path.replace("\\", "/") if path and path.lower().endswith((".elf", ".axf")) else ""
+    def set_executable(self, *paths: str) -> None:
+        """For the Cortex-Debug snippet: the first ELF among the program page's firmware and the terminal's ELF.
+
+        A HEX on the program page (such as a merged image) leaves the terminal's ELF to be used.
+        """
+        candidates = (path.strip() for path in paths if path)
+        elf = next((path for path in candidates if path.lower().endswith((".elf", ".axf"))), "")
+        self.executable = elf.replace("\\", "/")
 
     # --- state ---------------------------------------------------------------------------------
 

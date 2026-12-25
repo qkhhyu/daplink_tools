@@ -219,6 +219,26 @@ def test_pyocd_gdb_stop_also_ends_a_client_connecting_meanwhile(monkeypatch, tmp
         assert not server.alive() and not threads[0].is_alive()
 
 
+def test_pyocd_gdb_monitor_commands_run_on_the_served_core(monkeypatch, tmp_path):
+    """Cortex-Debug's attach sends `monitor halt` first; pyOCD's command context must have the served core."""
+    from pyocd.core.target import Target
+
+    server, cores = builtin_nrf54l15_server(monkeypatch, tmp_path, selected=1)
+    cores[1].get_state.return_value = Target.State.HALTED  # What `halt` reports back.
+    try:
+        with socket.create_connection(("127.0.0.1", server.port), timeout=5) as client:
+            deadline = time.monotonic() + 5
+            while not server.clients() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            cores[1].halt.reset_mock()  # pyOCD halts the core before it starts a client's thread.
+            reply = exchange(client, "qRcmd," + b"halt".hex())
+            assert bytes.fromhex(reply).decode() == "Successfully halted device\n"
+            cores[1].halt.assert_called_once()
+            cores[0].halt.assert_not_called()
+    finally:
+        server.stop()
+
+
 def test_pyocd_stop_timeout_keeps_target_owned_until_thread_exits(session, monkeypatch):
     import threading
     from types import SimpleNamespace

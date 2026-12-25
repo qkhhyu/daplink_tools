@@ -99,6 +99,9 @@ def test_the_connection_snippets_copy_what_a_debugger_needs(card):
     assert QGuiApplication.clipboard().text() == "target extended-remote localhost:3340"
     card.set_executable("C:/work/app.hex")  # Not something GDB can load symbols from.
     assert "${workspaceFolder}" in json.loads(cortex_debug(3333, card.executable))["executable"]
+    # A merged HEX on the program page: the terminal's ELF is the one with the symbols.
+    card.set_executable("C:/work/build/merged.hex", "C:\\work\\build\\app\\zephyr\\zephyr.elf")
+    assert card.executable == "C:/work/build/app/zephyr/zephyr.elf"
 
 
 def test_the_settings_go_into_the_project_and_back(card, qtbot):
@@ -290,6 +293,15 @@ def test_the_debug_settings_are_part_of_the_project(qtbot, window, tmp_path):
     window.device.debug.local_only.setChecked(True)
     assert window._load_profile(str(path))
     assert window.device.debug.port.text() == "3402" and not window.device.debug.local_only.isChecked()
+
+
+def test_the_cortex_debug_snippet_follows_the_terminal_elf(window, tmp_path):
+    assert not window.program.path()
+    elf = tmp_path / "build" / "app" / "zephyr" / "zephyr.elf"
+    window.rtt.elf.setText(str(elf))  # Without another action that refreshes the window.
+    assert window.device.debug.executable == str(elf).replace("\\", "/")
+    window.rtt.elf.setText("")
+    assert window.device.debug.executable == ""
 
 
 # --- the OpenOCD backend in the window (docs/debug-api.md#界面) ------------------------------------------

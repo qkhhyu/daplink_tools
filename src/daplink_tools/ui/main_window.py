@@ -778,6 +778,7 @@ class MainWindow(QMainWindow):
         client.debug_event.connect(self._debug_event)
         self.device.debug.start_requested.connect(self._gdb_start)
         self.device.debug.stop_requested.connect(self._gdb_stop)
+        rtt.elf.textChanged.connect(lambda _: self._update_debug_executable())
         self.device.console.command_requested.connect(self._openocd_command)
         client.ready_changed.connect(self._ready_changed)
         client.busy_changed.connect(self._busy_changed)
@@ -1329,6 +1330,10 @@ class MainWindow(QMainWindow):
         """Ready for a flow. An RTT send in flight does not count: a flow's command waits for it."""
         return self.client.ready and (not self.client.busy or self._lane)
 
+    def _update_debug_executable(self) -> None:
+        """The ELF in the Cortex-Debug snippet: the program page's firmware if it is one, else the terminal's."""
+        self.device.debug.set_executable(self.program.path(), self.rtt.elf.text())
+
     def _update_enabled(self) -> None:
         free = self._flow is None and not self._confirming
         idle = free and self._worker_free()
@@ -1382,7 +1387,7 @@ class MainWindow(QMainWindow):
             control.setEnabled(controls)
         self.device.refresh_button.setEnabled(idle and connected and not owned)
         debug = self.device.debug
-        debug.set_executable(self.program.path() or self.rtt.elf.text())
+        self._update_debug_executable()
         if owned:
             debug.set_available(idle, "" if idle else "等待当前任务完成")
         elif not connected:
